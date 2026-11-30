@@ -6,7 +6,7 @@
  */
 var PDT = (function () {
   'use strict';
-  var VERSION = '1.13.0';
+  var VERSION = '1.15.0';
 
   /* ---------- Cấu trúc dữ liệu (mỗi bảng = một trang tính) ---------- */
   var SCHEMA = {
@@ -178,6 +178,8 @@ var PDT = (function () {
     if (t.assigneeId === u.id || t.creatorId === u.id || t.giverId === u.id || t.pendingApprover === u.id) return true;
     var lists = [t.collaborators, t.handlers, t.directorIds, t.ccIds, t.watcherIds];
     for (var i = 0; i < lists.length; i++) if ((lists[i] || []).indexOf(u.id) >= 0) return true;
+    /* Việc riêng của lãnh đạo Phòng (người chủ trì là lãnh đạo): chỉ người có tên trong việc xem được */
+    if (assignee && isLead(assignee)) return false;
     if (isTeamLead(u) && u.team && (t.team === u.team || (assignee && assignee.team === u.team))) return true;
     return canApprove(u, t, creator);
   }
@@ -369,8 +371,11 @@ var PDT = (function () {
         me: pubUser(me, me), today: today, version: VERSION,
         users: users().map(function (u) { return pubUser(u, me); }),
         tasks: store.all('Tasks').map(function (t) {
-          if (canView(me, t, userById(t.creatorId), userById(t.assigneeId))) return t;
-          return t.status === 'de_xuat' ? null : headOnly(t); /* đề xuất của người khác chưa duyệt thì không hiện */
+          var asg = userById(t.assigneeId);
+          if (canView(me, t, userById(t.creatorId), asg)) return t;
+          if (t.status === 'de_xuat') return null; /* đề xuất của người khác chưa duyệt thì không hiện */
+          if (isLead(asg)) return null; /* việc riêng của lãnh đạo Phòng: người không liên quan không thấy cả đầu việc */
+          return headOnly(t);
         }).filter(Boolean),
         plans: store.all('Plans'),
         notes: store.all('Notes').filter(function (n) { return n.userId === me.id; }),

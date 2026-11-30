@@ -155,6 +155,17 @@
       if (!silent) toast('Đã cập nhật dữ liệu');
     }).catch(function (e) { if (!silent) toast(e.message); });
   }
+  /* Hỏi nhanh máy chủ có dữ liệu mới không (rất nhẹ); có thì mới tải lại toàn bộ */
+  var checking = false;
+  function checkNew() {
+    if (!S.token || checking || inflight > 0) return;
+    if (DEMO) { load(true); return; }
+    checking = true;
+    api('ping').then(function (r) {
+      checking = false;
+      if (!S.data || String(r.rev) !== String(S.data.rev)) load(true);
+    }).catch(function () { checking = false; });
+  }
   function scheduleSync(ms) {
     clearTimeout(syncTimer);
     syncTimer = setTimeout(function () { if (S.token) load(true); }, ms || 4000);
@@ -1513,7 +1524,7 @@
     var html = header('Đánh giá kết quả', { back: true, noRefresh: true }) +
       '<div class="bar"><button class="iconbtn" data-em="-1" aria-label="Trước">' + ic('left') + '</button><b style="font-size:17px">' + r[2] + '</b><button class="iconbtn" data-em="1" aria-label="Sau">' + ic('right') + '</button>' +
       '<div class="seg"><button data-mode="month" class="' + (S.evalMode === 'month' ? 'on' : '') + '">Tháng</button><button data-mode="year" class="' + (S.evalMode === 'year' ? 'on' : '') + '">Năm học</button></div>' +
-      '<button class="btn sm" id="csv">' + ic('download') + 'Tải Excel</button></div>' +
+      '<button class="btn sm" id="csv">' + ic('download') + 'Tổng hợp công việc (Excel)</button><button class="btn sm" id="xpp">' + ic('download') + 'Xuất công việc từng cán bộ</button></div>' +
       '<div class="card tblwrap"><table class="tbl"><thead><tr><th>Cán bộ</th><th class="r">Giao</th><th class="r">Xong</th><th class="r">Đúng hạn</th><th class="r">Trễ</th><th class="r">Quá hạn</th><th class="r">Phối hợp</th><th class="r">Điểm</th></tr></thead><tbody>' +
       rows.map(function (x) {
         return '<tr data-person="' + x.u.id + '"><td style="min-width:170px">' + nameCell(x.u) + '</td><td class="r">' + x.giao + '</td><td class="r">' + x.xong + '</td><td class="r">' + x.dung + '</td><td class="r">' + x.tre + '</td><td class="r' + (x.qua ? ' c-red' : '') + '">' + x.qua + '</td><td class="r">' + x.ph + '</td><td class="r">' + scoreBadge(x.score) + '</td></tr>';
@@ -1527,19 +1538,106 @@
     root.querySelectorAll('[data-person]').forEach(function (el) {
       el.onclick = function () {
         var x = rows.filter(function (q) { return q.u.id === el.getAttribute('data-person'); })[0];
-        var ov = openModal(x.u.name + ' – ' + r[2], '<div class="card list">' + (x.list.length ? x.list.map(function (t) { return taskRow(t); }).join('') : '<div class="empty">Không có công việc.</div>') + '</div>');
+        var ov = openModal(x.u.name + ' – ' + r[2], '<div class="bar"><button class="btn sm" data-xp>' + ic('download') + 'Xuất công việc ra Excel</button></div><div class="card list">' + (x.list.length ? x.list.map(function (t) { return taskRow(t); }).join('') : '<div class="empty">Không có công việc.</div>') + '</div>');
         bindRows(ov);
+        ov.querySelector('[data-xp]').onclick = function () { exportPersonTasks([x.u], r); };
       };
     });
-    root.querySelector('#csv').onclick = function () {
-      var lines = [['Cán bộ', 'Giao', 'Hoàn thành', 'Đúng hạn', 'Trễ hạn', 'Quá hạn', 'Phối hợp', 'Điểm']];
-      rows.forEach(function (x) { lines.push([x.u.name, x.giao, x.xong, x.dung, x.tre, x.qua, x.ph, x.score == null ? '' : x.score]); });
-      lines.push([]); lines.push(['Mã', 'Công việc', 'Người phụ trách', 'Bắt đầu', 'Hạn', 'Hoàn thành', 'Trạng thái', 'Tiến độ', 'Điểm']);
-      rangeTasks(r[0], r[1]).forEach(function (t) { lines.push([t.code, t.title, (user(t.assigneeId) || {}).name || '', ddmmyyyy(startOf(t)), ddmmyyyy(t.dueDate), ddmmyyyy(t.doneDate), ST_LABEL[eff(t)], (t.status === 'xong' ? 100 : t.progress || 0) + '%', t.score == null ? '' : t.score]); });
-      var csv = '﻿' + lines.map(function (l) { return l.map(function (v) { v = String(v == null ? '' : v); return /[",;\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(','); }).join('\r\n');
-      var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
-      a.download = 'Danh gia ' + r[2].replace(/\//g, '-') + '.csv'; document.body.appendChild(a); a.click(); a.remove();
+    root.querySelector('#xpp').onclick = function () {
+      var ppl = activeUsers().filter(canSeePerson);
+      ask('Xuất công việc – ' + r[2], [
+        { name: 'who', label: 'Cán bộ', type: 'select', value: ppl.length === 1 ? ppl[0].id : 'all', options: (ppl.length > 1 ? [['all', 'Tất cả cán bộ (mỗi người một phần)']] : []).concat(ppl.map(function (u) { return [u.id, u.name]; })) },
+        { name: 'info', type: 'info', html: 'Gồm việc chủ trì và phối hợp có thời gian thực hiện trong ' + esc(r[2].toLowerCase()) + '. Đổi tháng bằng hai nút mũi tên trên trang Đánh giá.' }
+      ], 'Xuất Excel').then(function (q) { if (q) exportPersonTasks(q.who === 'all' ? ppl : ppl.filter(function (u) { return u.id === q.who; }), r); });
     };
+    root.querySelector('#csv').onclick = function () { exportOffice(r); };
+  }
+  /* ================= Xuất Excel (.xlsx) ================= */
+  var XLSX_URL = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
+  function saveXlsx(sheets, fname) {
+    var load = window.XLSX ? Promise.resolve() : new Promise(function (res, rej) {
+      var sc = document.createElement('script'); sc.src = XLSX_URL; sc.onload = res;
+      sc.onerror = function () { rej(new Error('Không tải được thư viện Excel. Kiểm tra mạng.')); }; document.head.appendChild(sc);
+    });
+    toast('Đang tạo tệp Excel…');
+    return load.then(function () {
+      var wb = XLSX.utils.book_new(), used = {};
+      sheets.forEach(function (sh) {
+        var ws = XLSX.utils.aoa_to_sheet(sh.rows);
+        ws['!cols'] = (sh.widths || []).map(function (w) { return { wch: w }; });
+        if (sh.merge) ws['!merges'] = sh.merge;
+        var nm = String(sh.name).replace(/[\\\/\?\*\[\]:]/g, ' ').slice(0, 31), k = 2;
+        while (used[nm]) nm = String(sh.name).slice(0, 27) + ' (' + (k++) + ')';
+        used[nm] = 1;
+        XLSX.utils.book_append_sheet(wb, ws, nm);
+      });
+      XLSX.writeFile(wb, fname.replace(/[\\\/:*?"<>|]/g, '-') + '.xlsx');
+    }).catch(function (e) { toast(e.message); });
+  }
+  function taskLine(t) {
+    var g = user(t.giverId || t.creatorId), a = user(t.assigneeId);
+    return {
+      code: t.code, title: t.title, desc: t.desc || '', team: PDT.TEAMS[t.team] || '', chuTri: a ? a.name : '',
+      phoiHop: (t.collaborators || []).map(function (id) { var x = user(id); return x ? x.name : ''; }).filter(Boolean).join(', '),
+      giao: g ? g.name : '', bd: ddmmyyyy(startOf(t)), han: ddmmyyyy(t.dueDate), xong: ddmmyyyy(t.doneDate), st: ST_LABEL[eff(t)],
+      tienDo: (t.status === 'xong' ? 100 : t.progress || 0) + '%', diem: t.score == null ? '' : t.score,
+      mc: (t.evidence || []).map(function (e) { return e.name + ' (' + e.url + ')'; }).join('; ')
+    };
+  }
+  /* Công việc của từng cán bộ: mỗi cán bộ một trang tính */
+  function exportPersonTasks(ppl, r) {
+    var sheets = [], n = 0;
+    ppl.forEach(function (u) {
+      var list = rangeTasks(r[0], r[1]).filter(function (t) { return t.assigneeId === u.id || (t.collaborators || []).indexOf(u.id) >= 0; })
+        .sort(function (a, b) { return (a.dueDate || '') < (b.dueDate || '') ? -1 : 1; });
+      if (!list.length && ppl.length > 1) return;
+      var rows = [['CÔNG VIỆC CỦA ' + u.name.toUpperCase() + ' – ' + r[2].toUpperCase()], [],
+        ['STT', 'Mã', 'Công việc', 'Nội dung, yêu cầu', 'Vai trò', 'Người giao', 'Bắt đầu', 'Hạn', 'Hoàn thành', 'Trạng thái', 'Tiến độ', 'Điểm', 'Minh chứng']];
+      list.forEach(function (t, i) {
+        var x = taskLine(t);
+        rows.push([i + 1, x.code, x.title, x.desc, t.assigneeId === u.id ? 'Chủ trì' : 'Phối hợp', x.giao, x.bd, x.han, x.xong, x.st, x.tienDo, x.diem, x.mc]);
+      });
+      n += list.length;
+      sheets.push({ name: u.name, rows: rows, widths: [5, 10, 42, 40, 10, 22, 11, 11, 11, 14, 8, 6, 40], merge: [{ s: { r: 0, c: 0 }, e: { r: 0, c: 12 } }] });
+    });
+    if (!n) { toast('Không có công việc trong ' + r[2].toLowerCase()); return; }
+    saveXlsx(sheets, 'Cong viec ' + (ppl.length === 1 ? ppl[0].name : 'tung can bo') + ' - ' + r[2]).then(function () { toast('Đã xuất ' + n + ' dòng công việc'); });
+  }
+  /* Tổng hợp công việc của Phòng (hoặc của tổ, theo quyền xem) trong tháng/năm học */
+  function exportOffice(r) {
+    var ppl = activeUsers().filter(canSeePerson), ids = ppl.map(function (u) { return u.id; });
+    var scope = isLead() ? 'PHÒNG ĐÀO TẠO' : isTL() ? (PDT.TEAMS[me().team] || 'TỔ').toUpperCase() : me().name.toUpperCase();
+    var evs = ppl.map(function (u) { return personEval(u, r[0], r[1]); });
+    var s1 = [['TỔNG HỢP KẾT QUẢ CÔNG VIỆC ' + scope + ' – ' + r[2].toUpperCase()], [],
+      ['STT', 'Cán bộ', 'Tổ', 'Số việc chủ trì', 'Hoàn thành', 'Đúng hạn', 'Trễ hạn', 'Quá hạn', 'Đang thực hiện', 'Phối hợp', 'Điểm']];
+    var tot = [0, 0, 0, 0, 0, 0, 0];
+    evs.forEach(function (x, i) {
+      var dang = x.list.filter(function (t) { return (t.status === 'chua' || t.status === 'dang' || t.status === 'cho_duyet') && eff(t) !== 'qua_han'; }).length;
+      var v = [x.giao, x.xong, x.dung, x.tre, x.qua, dang, x.ph];
+      v.forEach(function (q, k) { tot[k] += q; });
+      s1.push([i + 1, x.u.name, PDT.TEAMS[x.u.team] || (x.u.role === 'lanh_dao' ? 'Lãnh đạo Phòng' : ''), x.giao, x.xong, x.dung, x.tre, x.qua, dang, x.ph, x.score == null ? '' : x.score]);
+    });
+    s1.push(['', 'Cộng', ''].concat(tot).concat(['']));
+    var list = rangeTasks(r[0], r[1]).filter(function (t) {
+      if (t.limited) return false;
+      return isLead() || ids.indexOf(t.assigneeId) >= 0 || (t.collaborators || []).some(function (id) { return ids.indexOf(id) >= 0; });
+    }).sort(function (a, b) {
+      var ta = PDT.TEAMS[a.team] || 'zz', tb = PDT.TEAMS[b.team] || 'zz';
+      if (ta !== tb) return ta < tb ? -1 : 1;
+      var na = (user(a.assigneeId) || {}).name || '', nb = (user(b.assigneeId) || {}).name || '';
+      if (na !== nb) return na < nb ? -1 : 1;
+      return (a.dueDate || '') < (b.dueDate || '') ? -1 : 1;
+    });
+    var s2 = [['DANH SÁCH CÔNG VIỆC ' + scope + ' – ' + r[2].toUpperCase()], [],
+      ['STT', 'Mã', 'Công việc', 'Nội dung, yêu cầu', 'Tổ', 'Chủ trì', 'Phối hợp', 'Người giao', 'Bắt đầu', 'Hạn', 'Hoàn thành', 'Trạng thái', 'Tiến độ', 'Điểm', 'Minh chứng']];
+    list.forEach(function (t, i) {
+      var x = taskLine(t);
+      s2.push([i + 1, x.code, x.title, x.desc, x.team, x.chuTri, x.phoiHop, x.giao, x.bd, x.han, x.xong, x.st, x.tienDo, x.diem, x.mc]);
+    });
+    saveXlsx([
+      { name: 'Tổng hợp theo cán bộ', rows: s1, widths: [5, 26, 34, 10, 10, 9, 9, 9, 12, 9, 7], merge: [{ s: { r: 0, c: 0 }, e: { r: 0, c: 10 } }] },
+      { name: 'Danh sách công việc', rows: s2, widths: [5, 10, 42, 40, 30, 22, 26, 22, 11, 11, 11, 14, 8, 6, 40], merge: [{ s: { r: 0, c: 0 }, e: { r: 0, c: 14 } }] }
+    ], 'Tong hop cong viec - ' + r[2]).then(function () { toast('Đã xuất ' + ppl.length + ' cán bộ, ' + list.length + ' công việc'); });
   }
   function renderStaff() {
     var lead = isLead(), all = (lead ? users() : activeUsers()).filter(function (u) { return !u.pending; });
@@ -1847,7 +1945,11 @@
     if (d.type === 'push' && S.token) load(true);
     if (d.type === 'open' && d.taskId) { openTaskId = d.taskId; if (S.data) openPendingTask(); }
   });
-  setInterval(function () { if (S.token && !document.hidden && !modalStack.length) load(true); }, (CFG.LAM_MOI_GIAY || 60) * 1000);
-  document.addEventListener('visibilitychange', function () { if (!document.hidden && S.token) load(true); });
+  /* Đồng bộ: hỏi nhanh mỗi 15 giây khi đang mở app; tải lại ngay khi quay lại cửa sổ hoặc nhận thông báo đẩy */
+  setInterval(function () { if (!document.hidden) checkNew(); }, (CFG.KIEM_TRA_GIAY || 15) * 1000);
+  setInterval(function () { if (S.token && !document.hidden) load(true); }, Math.max(120, CFG.LAM_MOI_GIAY || 0) * 1000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) checkNew(); });
+  window.addEventListener('focus', checkNew);
+  window.addEventListener('online', checkNew);
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(function () { });
 })();
