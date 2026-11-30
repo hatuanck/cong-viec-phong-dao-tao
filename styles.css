@@ -312,3 +312,10 @@ input[type=range] { width: 100%; accent-color: var(--primary); }
 .nrow.unread .ntx { font-weight: 600; }
 .ntag { font-weight: 700; }
 .chip .nb { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--danger); color: #fff; font-size: 11px; line-height: 18px; margin-left: 4px; }
+
+/* Luồng xử lý (1.12) */
+.tbl.flow { font-size: 13px; min-width: 560px; }
+.tbl.flow td { vertical-align: top; }
+.tbl.flow td i { font-size: 12px; }
+details.roles > summary { cursor: pointer; font-weight: 600; color: var(--primary); padding: 6px 0; }
+details.roles .checks { margin-bottom: 6px; }

@@ -196,6 +196,13 @@
       throw e;
     });
   }
+  function names(ids) { return (ids || []).map(function (id) { var x = user(id); return x ? esc(x.name) : ''; }).filter(Boolean).join(', '); }
+  /* Người duyệt kế tiếp sau mình trong thứ tự duyệt theo cấp; null nếu mình duyệt cuối */
+  function nextApprover(t, myId) {
+    if (t.status !== 'cho_duyet' || !t.pendingApprover) return null;
+    var lad = PDT.approvalLadder(t, user), i = lad.indexOf(myId);
+    return i >= 0 ? (lad[i + 1] || null) : null;
+  }
   function canAp(u, t) { return PDT.canApprove(u, t, user(t.creatorId)); }
   var canAp0 = canAp;
   /* Thay đổi tạm trên máy cho các thao tác công việc */
@@ -207,9 +214,14 @@
       switch (x.op) {
         case 'progress': t.progress = x.progress; if (t.progress > 0) t.status = 'dang'; break;
         case 'start': t.status = 'dang'; break;
-        case 'submit': t.progress = 100; t.submittedAt = td; if (isLead()) { t.status = 'xong'; t.doneDate = td; } else t.status = 'cho_duyet'; break;
-        case 'approve': t.status = 'xong'; t.doneDate = t.submittedAt || td; if (x.score !== '' && x.score != null) t.score = +x.score; break;
-        case 'return': t.status = 'dang'; t.submittedAt = ''; break;
+        case 'submit': t.progress = 100; t.submittedAt = td;
+          var lad = PDT.approvalLadder(t, user).filter(function (id) { return id !== me().id; });
+          if (lad.length) { t.status = 'cho_duyet'; t.pendingApprover = lad[0]; } else if (isLead()) { t.status = 'xong'; t.doneDate = td; } else t.status = 'cho_duyet'; break;
+        case 'approve': if (x.next) { t.pendingApprover = x.next; break; }
+          t.status = 'xong'; t.pendingApprover = ''; t.doneDate = t.submittedAt || td; if (x.score !== '' && x.score != null) t.score = +x.score; break;
+        case 'forward': t.handlers = (t.handlers || []).concat([me().id]); t.assigneeId = x.toId;
+          t.collaborators = (t.collaborators || []).concat(x.collaborators || []).filter(function (id, i, a) { return id !== x.toId && a.indexOf(id) === i; }); break;
+        case 'return': t.status = 'dang'; t.submittedAt = ''; t.pendingApprover = ''; break;
         case 'reopen': t.status = 'dang'; t.doneDate = ''; t.score = null; break;
         case 'accept': if (x.assigneeId) t.assigneeId = x.assigneeId; if (x.dueDate) t.dueDate = x.dueDate; if (x.priority) t.priority = x.priority;
           if (!t.startDate || t.startDate < td) t.startDate = td; t.status = t.startDate <= td ? 'dang' : 'chua'; break;
@@ -392,6 +404,7 @@
         if (f.type === 'textarea') inp = '<textarea class="inp" name="' + f.name + '" placeholder="' + esc(f.ph || '') + '">' + esc(v) + '</textarea>';
         else if (f.type === 'select') inp = '<select class="inp" name="' + f.name + '">' + f.options.map(function (o) { return '<option value="' + esc(o[0]) + '"' + (String(o[0]) === String(v) ? ' selected' : '') + '>' + esc(o[1]) + '</option>'; }).join('') + '</select>';
         else if (f.type === 'info') return '<p class="muted">' + f.html + '</p>';
+        else if (f.type === 'checks') inp = '<div class="checks">' + f.options.map(function (o) { return '<label><input type="checkbox" data-ck="' + f.name + '" value="' + esc(o[0]) + '"' + ((v || []).indexOf(o[0]) >= 0 ? ' checked' : '') + '>' + esc(o[1]) + '</label>'; }).join('') + '</div>';
         else inp = '<input class="inp" name="' + f.name + '" type="' + (f.type || 'text') + '" value="' + esc(v) + '" placeholder="' + esc(f.ph || '') + '"' + (f.min != null ? ' min="' + f.min + '"' : '') + (f.max != null ? ' max="' + f.max + '"' : '') + '>';
         return '<div class="fld"><label>' + esc(f.label) + '</label>' + inp + (f.hint ? '<div class="hint">' + f.hint + '</div>' : '') + '</div>';
       }).join('');
@@ -402,7 +415,10 @@
       });
       function submit() {
         var o = {};
-        fields.forEach(function (f) { var el = ov.querySelector('[name="' + f.name + '"]'); if (el) o[f.name] = el.value; });
+        fields.forEach(function (f) {
+          if (f.type === 'checks') { o[f.name] = Array.prototype.slice.call(ov.querySelectorAll('[data-ck="' + f.name + '"]:checked')).map(function (c) { return c.value; }); return; }
+          var el = ov.querySelector('[name="' + f.name + '"]'); if (el) o[f.name] = el.value;
+        });
         done = true; resolve(o); closeModal();
       }
       ov.querySelector('[data-ok]').onclick = submit;
@@ -765,7 +781,9 @@
     if (t.status === 'de_xuat' && t.creatorId === m.id) { main.push('<button class="btn dan" data-op="withdraw">Rút đề xuất</button>'); main.push('<button class="btn pri" data-edit>' + ic('edit') + 'Sửa đề xuất</button>'); }
     if (canWork && t.status === 'chua') main.push('<button class="btn" data-op="start">Bắt đầu làm</button>');
     if (canWork && (t.status === 'chua' || t.status === 'dang')) main.push('<button class="btn pri" data-op="submit">' + ic('check') + 'Báo hoàn thành</button>');
-    if (canAp && t.status === 'cho_duyet') { main.push('<button class="btn" data-op="return">Trả lại</button>'); main.push('<button class="btn ok" data-op="approve">' + ic('check') + 'Duyệt, chấm điểm</button>'); }
+    var nxt = nextApprover(t, m.id);
+    if (canAp && t.status === 'cho_duyet') { main.push('<button class="btn" data-op="return">Trả lại</button>'); main.push('<button class="btn ok" data-op="approve">' + ic('check') + (nxt ? 'Duyệt, trình lên' : 'Duyệt, chấm điểm') + '</button>'); }
+    if (t.assigneeId === m.id && (isLead() || isTL()) && (t.status === 'chua' || t.status === 'dang')) main.unshift('<button class="btn pri" data-op="forward">' + ic('send') + 'Chuyển xử lý</button>');
     if (canAp && t.status === 'xong') btns.push('<button class="btn" data-op="reopen">Mở lại</button>');
     if (canMan && t.status !== 'huy' && t.status !== 'xong' && t.status !== 'de_xuat') btns.push('<button class="btn" data-edit>' + ic('edit') + 'Sửa</button>');
     if (canMan && t.status !== 'huy' && t.status !== 'xong' && t.status !== 'de_xuat') btns.push('<button class="btn dan" data-op="cancel">Hủy việc</button>');
@@ -778,6 +796,12 @@
       '<h2>' + esc(t.title) + '</h2><div class="' + di.cls + ' small">' + di.txt + '</div>' +
       '<dl class="kv"><dt>Người phụ trách</dt><dd>' + esc(u ? u.name : '—') + '</dd>' +
       (collab ? '<dt>Phối hợp</dt><dd>' + collab + '</dd>' : '') +
+      ((t.directorIds || []).length ? '<dt>Chỉ đạo</dt><dd>' + names(t.directorIds) + '</dd>' : '') +
+      ((t.handlers || []).length ? '<dt>Đã chuyển qua</dt><dd>' + names(t.handlers) + '</dd>' : '') +
+      ((t.ccIds || []).length ? '<dt>Để biết</dt><dd>' + names(t.ccIds) + '</dd>' : '') +
+      ((t.watcherIds || []).length ? '<dt>Theo dõi</dt><dd>' + names(t.watcherIds) + '</dd>' : '') +
+      (t.status === 'cho_duyet' && t.pendingApprover ? '<dt>Đang chờ duyệt</dt><dd><b>' + names([t.pendingApprover]) + '</b></dd>' : '') +
+      (t.giverId && t.giverId !== t.creatorId ? '<dt>Người giao (duyệt cuối)</dt><dd>' + names([t.giverId]) + '</dd>' : '') +
       '<dt>' + (t.status === 'de_xuat' || (cr && !PDT.isLead(cr) && !PDT.isTeamLead(cr)) ? 'Người đề xuất' : 'Người giao') + '</dt><dd>' + esc(cr ? cr.name : '—') + '</dd>' +
       (t.team ? '<dt>Tổ</dt><dd>' + esc(PDT.TEAMS[t.team] || t.team) + '</dd>' : '') +
       (t.category ? '<dt>Danh mục</dt><dd>' + esc(t.category) + '</dd>' : '') +
@@ -805,6 +829,17 @@
           ((e.by === m.id || canMan) ? '<button class="iconbtn" data-rmev="' + e.id + '" aria-label="Gỡ">' + ic('trash') + '</button>' : '') + '</div>';
       }).join('') : '<div class="small muted mt">Chưa có minh chứng.</div>') +
       '<input type="file" id="evfile" multiple hidden></div>';
+    var fl = (logs || []).filter(function (l) { return l.meta && l.meta.op; });
+    if (fl.length) {
+      var RL = { chi_dao: 'Chỉ đạo', chu_tri: 'Chủ trì', phoi_hop: 'Phối hợp', duyet: 'Duyệt', de_biet: 'Để biết', theo_doi: 'Theo dõi' };
+      html += '<div class="dh"><b>Luồng xử lý</b><div class="tblwrap mt"><table class="tbl flow"><thead><tr><th>STT</th><th>Ngày giờ</th><th>Người thực hiện</th><th>Thao tác</th><th>Người nhận</th></tr></thead><tbody>' +
+        fl.map(function (l, i) {
+          var lu = user(l.userId), d = new Date(l.at), to = l.meta.to || {};
+          var dt = pad(d.getDate()) + '/' + pad(d.getMonth() + 1) + '/' + d.getFullYear() + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+          return '<tr><td class="r">' + (i + 1) + '</td><td>' + dt + '</td><td><i class="muted">' + esc(lu ? (lu.title || PDT.ROLES[lu.role] || '') : '') + '</i><br>' + esc(lu ? lu.name : '') + '</td><td>' + esc(l.meta.op) + '</td><td>' +
+            Object.keys(RL).filter(function (k) { return (to[k] || []).length; }).map(function (k) { return '<div>- <b>' + RL[k] + ':</b> ' + names(to[k]) + '</div>'; }).join('') + '</td></tr>';
+        }).join('') + '</tbody></table></div></div>';
+    }
     html += '<div class="dh"><b>Trao đổi và lịch sử</b><div class="logs mt">' + (logs || []).map(function (l) {
       var lu = user(l.userId);
       return '<div class="log' + (l.kind === 'comment' ? ' c' : '') + '">' + av(lu) + '<div class="lb"><b>' + esc(lu ? lu.name : '') + '</b> <span class="lt">' + timeAgo(l.at) + '</span>' +
@@ -828,7 +863,24 @@
     ov.querySelectorAll('[data-op]').forEach(function (b) {
       b.onclick = function () {
         var op = b.getAttribute('data-op');
-        if (op === 'approve') {
+        if (op === 'approve' && nextApprover(t, me().id)) {
+          var nx = nextApprover(t, me().id);
+          ask('Duyệt, trình ' + (user(nx) ? user(nx).name : 'cấp trên'), [
+            { name: 'info', type: 'info', html: 'Kết quả được chuyển lên <b>' + esc(user(nx) ? user(nx).name : '') + '</b> (người giao việc hoặc cấp trên) duyệt cuối, chấm điểm.' },
+            { name: 'note', label: 'Nhận xét (không bắt buộc)', type: 'textarea' }
+          ], 'Duyệt, trình lên').then(function (r) { if (r) run({ id: t.id, op: 'approve', note: r.note, next: nx }, 'Đã duyệt, trình lên'); });
+        } else if (op === 'forward') {
+          var fopts = activeUsers().filter(function (u) { return u.id !== me().id && PDT.canAssignTo(me(), u); });
+          ask('Chuyển xử lý', [
+            { name: 'toId', label: 'Chủ trì xử lý', type: 'select', value: '', options: [['', '— Chọn —']].concat(fopts.map(function (u) { return [u.id, u.name]; })), hint: 'Anh/chị chuyển sang vai kiểm soát: duyệt kết quả trước khi trình người giao việc.' },
+            { name: 'collaborators', label: 'Phối hợp (không bắt buộc)', type: 'checks', value: [], options: fopts.map(function (u) { return [u.id, u.name]; }) },
+            { name: 'note', label: 'Ý kiến chỉ đạo', type: 'textarea' }
+          ], 'Chuyển xử lý').then(function (r) {
+            if (!r) return;
+            if (!r.toId) { toast('Chưa chọn người chủ trì xử lý'); return; }
+            run({ id: t.id, op: 'forward', toId: r.toId, collaborators: (r.collaborators || []).filter(function (id) { return id !== r.toId; }), note: r.note }, 'Đã chuyển xử lý');
+          });
+        } else if (op === 'approve') {
           var def = PDT.defaultScore(t, sett());
           ask('Duyệt hoàn thành', [
             { name: 'score', label: 'Điểm công việc (0–100)', type: 'number', value: def, min: 0, max: 100, hint: 'Gợi ý tự tính: 100 trừ ' + sett().truMoiNgayTre + ' điểm mỗi ngày nộp trễ (tối đa ' + sett().truToiDa + ').' },
@@ -960,6 +1012,10 @@
       assignable.map(function (u) { return '<option value="' + u.id + '"' + (u.id === t.assigneeId ? ' selected' : '') + '>' + esc(u.name) + '</option>'; }).join('') + '</select></div>' +
       '<div class="fld"><label>Tổ</label><select class="inp" name="team"><option value="">Chung của Phòng</option>' + Object.keys(PDT.TEAMS).map(function (k) { return '<option value="' + k + '"' + (t.team === k ? ' selected' : '') + '>' + esc(PDT.TEAMS[k]) + '</option>'; }).join('') + '</select></div></div>' +
       '<div class="fld"><label>Người phối hợp</label><div class="checks">' + activeUsers().map(function (u) { return '<label><input type="checkbox" name="col" value="' + u.id + '"' + ((t.collaborators || []).indexOf(u.id) >= 0 ? ' checked' : '') + '>' + esc(u.name) + '</label>'; }).join('') + '</div></div>' +
+      (propose ? '' : '<details class="fld roles"' + ((t.directorIds || []).length || (t.ccIds || []).length || (t.watcherIds || []).length ? ' open' : '') + '><summary>Chỉ đạo, để biết, theo dõi (không bắt buộc)</summary>' +
+        [['dir', 'Chỉ đạo', t.directorIds, activeUsers().filter(function (u) { return u.role === 'lanh_dao'; })], ['cc', 'Để biết', t.ccIds, activeUsers()], ['wat', 'Theo dõi (nhận tin khi việc đổi trạng thái)', t.watcherIds, activeUsers()]].map(function (g) {
+          return '<label class="mt">' + g[1] + '</label><div class="checks">' + g[3].map(function (u) { return '<label><input type="checkbox" name="' + g[0] + '" value="' + u.id + '"' + ((g[2] || []).indexOf(u.id) >= 0 ? ' checked' : '') + '>' + esc(u.name) + '</label>'; }).join('') + '</div>';
+        }).join('') + '</details>') +
       '<div class="two"><div class="fld"><label>Ngày bắt đầu</label><input class="inp" type="date" name="startDate" value="' + esc(t.startDate || today()) + '"></div>' +
       '<div class="fld"><label>Hạn hoàn thành *</label><input class="inp" type="date" name="dueDate" required value="' + esc(t.dueDate) + '"></div></div>' +
       '<div class="two"><div class="fld"><label>Mức ưu tiên</label><select class="inp" name="priority">' + [['thuong', 'Thường'], ['cao', 'Cao'], ['khan', 'Khẩn cấp']].map(function (x) { return '<option value="' + x[0] + '"' + (t.priority === x[0] ? ' selected' : '') + '>' + x[1] + '</option>'; }).join('') + '</select></div>' +
@@ -1003,6 +1059,7 @@
       var x = { id: t.id, title: f.title.value, desc: f.desc.value, assigneeId: f.assigneeId.value, team: f.team.value, priority: f.priority.value, category: f.category.value,
         startDate: f.startDate.value, dueDate: f.dueDate.value, planItem: f.planItem.value, propose: propose, attachments: isNew ? pend : undefined, reason: f.reason ? f.reason.value : undefined,
         collaborators: Array.prototype.slice.call(f.querySelectorAll('[name=col]:checked')).map(function (c) { return c.value; }) };
+      if (!propose) ['dir', 'cc', 'wat'].forEach(function (k, i) { x[['directorIds', 'ccIds', 'watcherIds'][i]] = Array.prototype.slice.call(f.querySelectorAll('[name=' + k + ']:checked')).map(function (c) { return c.value; }); });
       var local = function (d) {
         if (isNew) {
           var tmp = Object.assign({}, x, { id: 'tam-' + Date.now(), code: 'Đang lưu…', creatorId: m.id, progress: 0, evidence: [],
@@ -1378,7 +1435,7 @@
     giao_viec: ['Việc mới', 'send', '#2f6fdb'], de_xuat: ['Đề xuất', 'send', '#7b55c7'], sap_han: ['Sắp đến hạn', 'clock', '#d08a17'],
     qua_han: ['Quá hạn', 'alert', '#d9433b'], cho_duyet: ['Chờ duyệt', 'inbox', '#d08a17'], duyet: ['Đã duyệt', 'check', '#1f8a5b'],
     tra_lai: ['Trả lại', 'left', '#d0731a'], trao_doi: ['Trao đổi', 'mega', '#5b6680'], doi_han: ['Đổi hạn', 'cal', '#2f6fdb'],
-    huy: ['Đã hủy', 'x', '#8a93a3'], nhan_su: ['Tài khoản', 'users', '#005474'], he_thong: ['Hệ thống', 'bell', '#005474']
+    theo_doi: ['Theo dõi', 'bell', '#0f7a8c'], huy: ['Đã hủy', 'x', '#8a93a3'], nhan_su: ['Tài khoản', 'users', '#005474'], he_thong: ['Hệ thống', 'bell', '#005474']
   };
   function nkind(n) {
     if (n.kind && NK[n.kind]) return n.kind;
@@ -1396,7 +1453,7 @@
     if (/đăng ký|Chào mừng/.test(t)) return 'nhan_su';
     return 'he_thong';
   }
-  var NGROUP = { all: null, unread: null, moi: ['giao_viec', 'de_xuat'], han: ['sap_han', 'qua_han', 'doi_han'], duyet: ['cho_duyet', 'duyet', 'tra_lai'], traodoi: ['trao_doi'] };
+  var NGROUP = { all: null, unread: null, moi: ['giao_viec', 'de_xuat', 'theo_doi'], han: ['sap_han', 'qua_han', 'doi_han'], duyet: ['cho_duyet', 'duyet', 'tra_lai'], traodoi: ['trao_doi'] };
   function renderNotifs() {
     var all = D().notifs || [], g = S.nChip || 'all';
     var list = all.filter(function (n) { if (g === 'unread') return !n.read; if (!NGROUP[g]) return true; return NGROUP[g].indexOf(nkind(n)) >= 0; });
