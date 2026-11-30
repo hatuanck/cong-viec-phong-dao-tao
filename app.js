@@ -228,7 +228,7 @@
         case 'reject': case 'withdraw': t.status = 'huy'; break;
         case 'revise': break;
         case 'cancel': t.status = 'huy'; break;
-        case 'restore': t.status = t.progress > 0 ? 'dang' : 'chua'; break;
+        case 'restore': t.status = t.progress > 0 || !t.startDate || t.startDate <= td ? 'dang' : 'chua'; break;
       }
       return function () { Object.keys(t).forEach(function (k) { delete t[k]; }); Object.assign(t, old); };
     };
@@ -441,7 +441,7 @@
     if (n < 0) return { txt: 'Quá hạn ' + (-n) + ' ngày', cls: 'c-red' };
     if (n === 0) return { txt: 'Hạn hôm nay', cls: 'c-warn' };
     if (n === 1) return { txt: 'Hạn ngày mai', cls: 'c-warn' };
-    return { txt: 'Còn ' + n + ' ngày', cls: n <= 5 ? 'c-warn' : 'c-mut' };
+    return { txt: 'Còn ' + n + ' ngày', cls: n <= 3 ? 'c-warn' : 'c-mut' };
   }
   function unreadTaskIds() {
     var o = {}; (D().notifs || []).forEach(function (n) { if (!n.read && n.taskId) o[n.taskId] = 1; }); return o;
@@ -450,7 +450,10 @@
     var u = user(t.assigneeId), di = dueInfo(t), ev = (t.evidence || []).length, at = (t.attachments || []).length;
     var pri = t.priority === 'khan' ? ' · <span class="pri-khan">Khẩn cấp</span>' : t.priority === 'cao' ? ' · <span class="pri-cao">Cao</span>' : '';
     var showBar = (t.status === 'dang' || t.status === 'chua') && t.progress > 0;
-    return '<div class="row" data-task="' + t.id + '"><span class="bullet' + (unread && unread[t.id] ? ' new' : '') + '"></span>' +
+    /* Vạch màu theo hạn: xanh còn hơn 3 ngày, vàng cam còn 3 ngày trở xuống, đỏ quá hạn */
+    var hc = '';
+    if (t.status === 'dang' || t.status === 'chua') { var dl = diff(today(), t.dueDate); hc = dl < 0 ? ' h-qua' : dl <= 3 ? ' h-sap' : ' h-ok'; }
+    return '<div class="row' + hc + '" data-task="' + t.id + '"><span class="bullet' + (unread && unread[t.id] ? ' new' : '') + '"></span>' +
       '<div class="body"><div class="ttl">' + esc(t.title) + '</div><div class="meta"><span class="who">' + av(u) + '<span>' + esc(u ? u.name : '—') + '</span></span>' +
       '<span class="sub">· ' + esc(t.code) + pri + '</span>' + (at ? '<span class="sub">· ' + at + ' tài liệu</span>' : '') + (ev ? '<span class="sub">· ' + ev + ' minh chứng</span>' : '') +
       (t.status === 'de_xuat' ? '<span>· <b style="color:var(--s-dx)">Đề xuất</b></span>' : '') + '</div></div>' +
@@ -553,12 +556,12 @@
     var mine = tasks().filter(function (t) { return (t.status === 'chua' || t.status === 'dang') && (t.assigneeId === m.id || (t.collaborators || []).indexOf(m.id) >= 0); });
     var qua = mine.filter(function (t) { return t.dueDate < td; });
     var hom = mine.filter(function (t) { return t.dueDate === td; });
-    var sap = mine.filter(function (t) { var d = diff(td, t.dueDate); return d >= 1 && d <= 2; });
+    var sap = mine.filter(function (t) { var d = diff(td, t.dueDate); return d >= 1 && d <= 3; });
     var duyet = tasks().filter(function (t) { return (t.status === 'cho_duyet' || t.status === 'de_xuat') && canAp(m, t); });
     var phong = isLead() ? tasks().filter(function (t) { return eff(t) === 'qua_han'; }) : [];
     var out = '';
     if (qua.length) out += '<div class="al r" data-al="qua">' + ic('alert') + '<div><b>' + qua.length + ' việc của bạn đã quá hạn</b><span>' + esc(qua.slice(0, 2).map(function (t) { return t.title; }).join('; ')) + (qua.length > 2 ? '…' : '') + '</span></div></div>';
-    if (hom.length || sap.length) out += '<div class="al y" data-al="han">' + ic('clock') + '<div><b>' + (hom.length ? hom.length + ' việc đến hạn hôm nay' : '') + (hom.length && sap.length ? ', ' : '') + (sap.length ? sap.length + ' việc đến hạn trong 2 ngày tới' : '') + '</b><span>' + esc(hom.concat(sap).slice(0, 2).map(function (t) { return t.title; }).join('; ')) + '</span></div></div>';
+    if (hom.length || sap.length) out += '<div class="al y" data-al="han">' + ic('clock') + '<div><b>' + (hom.length ? hom.length + ' việc đến hạn hôm nay' : '') + (hom.length && sap.length ? ', ' : '') + (sap.length ? sap.length + ' việc đến hạn trong 3 ngày tới' : '') + '</b><span>' + esc(hom.concat(sap).slice(0, 2).map(function (t) { return t.title; }).join('; ')) + '</span></div></div>';
     var myProp = tasks().filter(function (t) { return t.status === 'de_xuat' && t.creatorId === m.id; });
     if (myProp.length) out += '<div class="al b" data-al="myprop">' + ic('send') + '<div><b>' + myProp.length + ' đề xuất của bạn đang chờ duyệt</b><span>' + esc(myProp.slice(0, 2).map(function (t) { return t.title; }).join('; ')) + '</span></div></div>';
     if (duyet.length) out += '<div class="al b" data-al="duyet">' + ic('inbox') + '<div><b>' + duyet.length + ' việc chờ bạn duyệt</b><span>Báo hoàn thành, đề xuất của cán bộ</span></div></div>';
@@ -1063,7 +1066,7 @@
       var local = function (d) {
         if (isNew) {
           var tmp = Object.assign({}, x, { id: 'tam-' + Date.now(), code: 'Đang lưu…', creatorId: m.id, progress: 0, evidence: [],
-            status: propose || !PDT.canAssignTo(m, user(x.assigneeId)) ? 'de_xuat' : 'chua', createdAt: new Date().toISOString() });
+            status: propose || !PDT.canAssignTo(m, user(x.assigneeId)) ? 'de_xuat' : ((x.startDate || today()) <= today() ? 'dang' : 'chua'), createdAt: new Date().toISOString() });
           d.tasks.unshift(tmp);
           var u = function () { d.tasks = d.tasks.filter(function (k) { return k.id !== tmp.id; }); };
           u.temp = true; return u;

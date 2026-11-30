@@ -6,7 +6,7 @@
  */
 var PDT = (function () {
   'use strict';
-  var VERSION = '1.12.0';
+  var VERSION = '1.13.0';
 
   /* ---------- Cấu trúc dữ liệu (mỗi bảng = một trang tính) ---------- */
   var SCHEMA = {
@@ -407,7 +407,7 @@ var PDT = (function () {
         t.collaborators = (x.collaborators || []).filter(function (id) { return id !== assignee.id; });
         t.team = x.team || assignee.team || me.team || '';
         var direct = canAssignTo(me, assignee) && !x.propose;
-        t.status = direct ? 'chua' : 'de_xuat';
+        t.status = direct ? (t.startDate <= today0() ? 'dang' : 'chua') : 'de_xuat'; /* giao xong là Đang làm, không cần bấm Bắt đầu */
         t.handlers = []; t.pendingApprover = '';
         t.directorIds = validIds(x.directorIds).filter(function (id) { return isLead(userById(id)); });
         t.ccIds = validIds(x.ccIds); t.watcherIds = validIds(x.watcherIds);
@@ -480,6 +480,7 @@ var PDT = (function () {
           t.handlers = (t.handlers || []).concat([me.id]);
           if (!t.giverId) t.giverId = t.creatorId;
           t.assigneeId = to.id;
+          if (t.status === 'chua' && (!t.startDate || t.startDate <= today)) t.status = 'dang';
           t.collaborators = validIds((t.collaborators || []).concat(col)).filter(function (id) { return id !== to.id; });
           log(t.id, me.id, 'status', 'Chuyển xử lý cho ' + to.name + (d.note ? '. Ý kiến: ' + d.note : ''), flow('Chuyển xử lý', { chu_tri: [to.id], phoi_hop: col }));
           notify([to.id].concat(col), who + ' chuyển xử lý: ' + t.title + ' (hạn ' + t.dueDate.split('-').reverse().join('/') + ')' + (d.note ? ' – ' + d.note : ''), t.id, me.id, 'giao_viec');
@@ -574,7 +575,7 @@ var PDT = (function () {
           break;
         case 'restore':
           if (!canManage(me, t) || t.status !== 'huy') err('Không thể khôi phục.');
-          t.status = t.progress > 0 ? 'dang' : 'chua';
+          t.status = t.progress > 0 || !t.startDate || t.startDate <= today ? 'dang' : 'chua';
           log(t.id, me.id, 'status', 'Khôi phục công việc');
           break;
         default: err('Thao tác không hợp lệ.');
@@ -816,12 +817,13 @@ var PDT = (function () {
       if (getSetting('nhacCuoi') === today) return { skipped: true, count: 0 };
       var n = 0;
       store.all('Tasks').forEach(function (t) {
+        if (t.status === 'chua' && (!t.startDate || t.startDate <= today)) { t.status = 'dang'; store.put('Tasks', t); }
         if (!t.dueDate) return;
         var who = [t.assigneeId].concat(t.collaborators || []);
         if (t.status === 'chua' || t.status === 'dang') {
           var dd = dayDiff(today, t.dueDate);
-          if (dd >= 0 && dd <= 2) {
-            notify(who, (dd === 0 ? 'Hôm nay đến hạn: ' : dd === 1 ? 'Ngày mai đến hạn: ' : 'Còn 2 ngày đến hạn: ') + t.title + ' (' + t.progress + '%)', t.id, null, 'sap_han'); n++;
+          if (dd >= 0 && dd <= 3) {
+            notify(who, (dd === 0 ? 'Hôm nay đến hạn: ' : dd === 1 ? 'Ngày mai đến hạn: ' : 'Còn ' + dd + ' ngày đến hạn: ') + t.title + ' (' + t.progress + '%)', t.id, null, 'sap_han'); n++;
           } else if (dd < 0 && (dd === -1 || (-dd) % 3 === 0)) {
             notify(who.concat([t.giverId || t.creatorId], t.handlers || []), 'Quá hạn ' + (-dd) + ' ngày: ' + t.title + ' (' + t.progress + '%)', t.id, null, 'qua_han'); n++;
           }
