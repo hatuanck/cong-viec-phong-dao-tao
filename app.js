@@ -449,16 +449,20 @@
   function taskRow(t, unread) {
     var u = user(t.assigneeId), di = dueInfo(t), ev = (t.evidence || []).length, at = (t.attachments || []).length;
     var pri = t.priority === 'khan' ? ' · <span class="pri-khan">Khẩn cấp</span>' : t.priority === 'cao' ? ' · <span class="pri-cao">Cao</span>' : '';
-    var showBar = (t.status === 'dang' || t.status === 'chua') && t.progress > 0;
-    /* Vạch màu theo hạn: xanh còn hơn 3 ngày, vàng cam còn 3 ngày trở xuống, đỏ quá hạn */
-    var hc = '';
-    if (t.status === 'dang' || t.status === 'chua') { var dl = diff(today(), t.dueDate); hc = dl < 0 ? ' h-qua' : dl <= 3 ? ' h-sap' : ' h-ok'; }
-    return '<div class="row' + hc + '" data-task="' + t.id + '"><span class="bullet' + (unread && unread[t.id] ? ' new' : '') + '"></span>' +
+    /* Thanh ngang theo hạn: dài theo phần thời gian đã trôi (từ ngày bắt đầu đến hạn);
+       xanh còn hơn 3 ngày, vàng cam còn 3 ngày trở xuống, đỏ quá hạn */
+    var showBar = t.status === 'dang' || t.status === 'chua', hc = '', hw = 0;
+    if (showBar) {
+      var dl = diff(today(), t.dueDate), tot = Math.max(1, diff(startOf(t), t.dueDate) + 1), used = diff(startOf(t), today()) + 1;
+      hc = dl < 0 ? 'h-qua' : dl <= 3 ? 'h-sap' : 'h-ok';
+      hw = dl < 0 ? 100 : Math.max(4, Math.min(100, Math.round(used / tot * 100)));
+    }
+    return '<div class="row" data-task="' + t.id + '"><span class="bullet' + (unread && unread[t.id] ? ' new' : '') + '"></span>' +
       '<div class="body"><div class="ttl">' + esc(t.title) + '</div><div class="meta"><span class="who">' + av(u) + '<span>' + esc(u ? u.name : '—') + '</span></span>' +
       '<span class="sub">· ' + esc(t.code) + pri + '</span>' + (at ? '<span class="sub">· ' + at + ' tài liệu</span>' : '') + (ev ? '<span class="sub">· ' + ev + ' minh chứng</span>' : '') +
       (t.status === 'de_xuat' ? '<span>· <b style="color:var(--s-dx)">Đề xuất</b></span>' : '') + '</div></div>' +
       '<div class="side"><b>' + ddmm(t.dueDate) + '</b><span class="' + di.cls + '">' + di.txt + '</span></div>' +
-      (showBar ? '<div class="pbar"><i style="width:' + t.progress + '%"></i></div>' : '') + '</div>';
+      (showBar ? '<div class="pbar ' + hc + '" title="Đã dùng ' + hw + '% thời gian"><i style="width:' + hw + '%"></i></div>' : '') + '</div>';
   }
   function bindRows(root) {
     root.querySelectorAll('[data-task]').forEach(function (el) { el.onclick = function () { openTask(el.getAttribute('data-task')); }; });
