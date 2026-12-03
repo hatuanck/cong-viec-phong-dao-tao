@@ -6,7 +6,7 @@
  */
 var PDT = (function () {
   'use strict';
-  var VERSION = '1.15.0';
+  var VERSION = '1.16.0';
 
   /* ---------- Cấu trúc dữ liệu (mỗi bảng = một trang tính) ---------- */
   var SCHEMA = {
@@ -434,6 +434,15 @@ var PDT = (function () {
       var changed = [];
       fields.forEach(function (f) { if (x[f] != null && x[f] !== cur[f]) { cur[f] = x[f]; changed.push(f); } });
       if (assignee.id !== cur.assigneeId) {
+        /* Người đang chủ trì là Tổ trưởng, Tổ phó (hoặc lãnh đạo) được giao lại cho người khác bằng nút Sửa:
+           coi như chuyển xử lý, người cũ vẫn ở chuỗi duyệt (duyệt bước 1 trước khi trình người giao).
+           Riêng người giao việc tự đổi người phụ trách thì không thêm bước duyệt. */
+        var oldA = userById(cur.assigneeId), giver = cur.giverId || cur.creatorId;
+        if (cur.status !== 'de_xuat' && oldA && (isTeamLead(oldA) || isLead(oldA)) && oldA.id !== giver && me.id !== giver && (cur.handlers || []).indexOf(oldA.id) < 0) {
+          cur.handlers = (cur.handlers || []).concat([oldA.id]);
+          if (!cur.giverId) cur.giverId = cur.creatorId;
+          log(cur.id, me.id, 'status', 'Chuyển xử lý cho ' + assignee.name, flow('Chuyển xử lý', { chu_tri: [assignee.id] }));
+        }
         cur.assigneeId = assignee.id; changed.push('assignee');
         notify([assignee.id], me.name + ' giao việc: ' + cur.title, cur.id, me.id, 'giao_viec');
       }
@@ -492,7 +501,8 @@ var PDT = (function () {
           notify(followers(t).concat([t.giverId]), who + ' chuyển xử lý "' + t.title + '" cho ' + to.name, t.id, me.id, 'theo_doi');
           break;
         case 'submit':
-          if (!canWork(me, t) || (t.status !== 'chua' && t.status !== 'dang')) err('Không thể báo hoàn thành.');
+          if (t.assigneeId !== me.id) err('Chỉ người chủ trì xử lý báo hoàn thành. Tổ trưởng, lãnh đạo Phòng duyệt kết quả khi người chủ trì báo.');
+          if (t.status !== 'chua' && t.status !== 'dang') err('Không thể báo hoàn thành.');
           t.progress = 100; t.submittedAt = today;
           var ladder = approvalLadder(t, userById).filter(function (id) { return id !== me.id; });
           var approvers = ladder.length ? [ladder[0]] : approversOf(t).filter(function (id) { return id !== me.id; });

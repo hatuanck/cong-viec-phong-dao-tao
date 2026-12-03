@@ -798,7 +798,7 @@
     if (t.status === 'de_xuat' && canAp) { main.push('<button class="btn dan" data-op="reject">Không duyệt</button>'); main.push('<button class="btn" data-op="revise">Yêu cầu sửa</button>'); main.push('<button class="btn ok" data-op="accept">' + ic('check') + 'Duyệt, triển khai</button>'); }
     if (t.status === 'de_xuat' && t.creatorId === m.id) { main.push('<button class="btn dan" data-op="withdraw">Rút đề xuất</button>'); main.push('<button class="btn pri" data-edit>' + ic('edit') + 'Sửa đề xuất</button>'); }
     if (canWork && t.status === 'chua') main.push('<button class="btn" data-op="start">Bắt đầu làm</button>');
-    if (canWork && (t.status === 'chua' || t.status === 'dang')) main.push('<button class="btn pri" data-op="submit">' + ic('check') + 'Báo hoàn thành</button>');
+    if (t.assigneeId === m.id && (t.status === 'chua' || t.status === 'dang')) main.push('<button class="btn pri" data-op="submit">' + ic('check') + 'Báo hoàn thành</button>');
     var nxt = nextApprover(t, m.id);
     if (canAp && t.status === 'cho_duyet') { main.push('<button class="btn" data-op="return">Trả lại</button>'); main.push('<button class="btn ok" data-op="approve">' + ic('check') + (nxt ? 'Duyệt, trình lên' : 'Duyệt, chấm điểm') + '</button>'); }
     if (t.assigneeId === m.id && (isLead() || isTL()) && (t.status === 'chua' || t.status === 'dang')) main.unshift('<button class="btn pri" data-op="forward">' + ic('send') + 'Chuyển xử lý</button>');
