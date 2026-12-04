@@ -230,7 +230,7 @@
           if (lad.length) { t.status = 'cho_duyet'; t.pendingApprover = lad[0]; } else if (isLead()) { t.status = 'xong'; t.doneDate = td; } else t.status = 'cho_duyet'; break;
         case 'approve': if (x.next) { t.pendingApprover = x.next; break; }
           t.status = 'xong'; t.pendingApprover = ''; t.doneDate = t.submittedAt || td; if (x.score !== '' && x.score != null) t.score = +x.score; break;
-        case 'forward': t.handlers = (t.handlers || []).concat([me().id]); t.assigneeId = x.toId;
+        case 'forward': t.handlers = (t.handlers || []).concat([me().id]); t.assigneeId = x.toId; if (x.innerDue) t.innerDue = x.innerDue;
           t.collaborators = (t.collaborators || []).concat(x.collaborators || []).filter(function (id, i, a) { return id !== x.toId && a.indexOf(id) === i; }); break;
         case 'return': t.status = 'dang'; t.submittedAt = ''; t.pendingApprover = ''; break;
         case 'reopen': t.status = 'dang'; t.doneDate = ''; t.score = null; break;
@@ -444,11 +444,13 @@
   /* ================= Hiển thị chung ================= */
   var ST_LABEL = PDT.STATUS;
   function stPill(t) { var s = eff(t); return '<span class="pill"><i class="bg-' + s + '"></i>' + ST_LABEL[s] + '</span>'; }
+  function effDue(t) { return t.innerDue && t.assigneeId === (me() || {}).id ? t.innerDue : t.dueDate; }
+  function kidsOf(t) { return tasks().filter(function (c) { return c.parentId === t.id && c.status !== 'huy'; }); }
   function dueInfo(t) {
     if (t.status === 'xong') return { txt: 'Đã xong ' + ddmm(t.doneDate), cls: 'c-ok' };
     if (t.status === 'huy') return { txt: 'Đã hủy', cls: 'c-mut' };
     if (t.status === 'cho_duyet') return { txt: 'Chờ duyệt', cls: 'c-warn' };
-    var n = diff(today(), t.dueDate);
+    var n = diff(today(), effDue(t));
     if (n < 0) return { txt: 'Quá hạn ' + (-n) + ' ngày', cls: 'c-red' };
     if (n === 0) return { txt: 'Hạn hôm nay', cls: 'c-warn' };
     if (n === 1) return { txt: 'Hạn ngày mai', cls: 'c-warn' };
@@ -464,13 +466,16 @@
        xanh còn hơn 3 ngày, vàng cam còn 3 ngày trở xuống, đỏ quá hạn */
     var showBar = t.status === 'dang' || t.status === 'chua', hc = '', hw = 0;
     if (showBar) {
-      var dl = diff(today(), t.dueDate), tot = Math.max(1, diff(startOf(t), t.dueDate) + 1), used = diff(startOf(t), today()) + 1;
+      var ed = effDue(t), dl = diff(today(), ed), tot = Math.max(1, diff(startOf(t), ed) + 1), used = diff(startOf(t), today()) + 1;
       hc = dl < 0 ? 'h-qua' : dl <= 3 ? 'h-sap' : 'h-ok';
       hw = dl < 0 ? 100 : Math.max(4, Math.min(100, Math.round(used / tot * 100)));
     }
     return '<div class="row" data-task="' + t.id + '"><span class="bullet' + (unread && unread[t.id] ? ' new' : '') + '"></span>' +
       '<div class="body"><div class="ttl">' + esc(t.title) + '</div><div class="meta"><span class="who">' + av(u) + '<span>' + esc(u ? u.name : '—') + '</span></span>' +
-      '<span class="sub">· ' + esc(t.code) + pri + '</span>' + (at ? '<span class="sub">· ' + at + ' tài liệu</span>' : '') + (ev ? '<span class="sub">· ' + ev + ' minh chứng</span>' : '') +
+      '<span class="sub">· ' + esc(t.code) + pri + '</span>' + (function () {
+        if (t.parentId) { var pp = task(t.parentId); return '<span class="sub">· phần việc' + (pp ? ' của ' + esc(pp.code) : '') + '</span>'; }
+        var k = kidsOf(t); return k.length ? '<span class="sub">· ' + k.filter(function (c) { return c.status === 'xong'; }).length + '/' + k.length + ' phần việc xong</span>' : '';
+      })() + (at ? '<span class="sub">· ' + at + ' tài liệu</span>' : '') + (ev ? '<span class="sub">· ' + ev + ' minh chứng</span>' : '') +
       (t.status === 'de_xuat' ? '<span>· <b style="color:var(--s-dx)">Đề xuất</b></span>' : '') + '</div></div>' +
       '<div class="side"><b>' + ddmm(t.dueDate) + '</b><span class="' + di.cls + '">' + di.txt + '</span></div>' +
       (showBar ? '<div class="pbar ' + hc + '" title="Đã dùng ' + hw + '% thời gian"><i style="width:' + hw + '%"></i></div>' : '') + '</div>';
@@ -569,9 +574,9 @@
   function alertsHtml() {
     var m = me(), td = today();
     var mine = tasks().filter(function (t) { return (t.status === 'chua' || t.status === 'dang') && (t.assigneeId === m.id || (t.collaborators || []).indexOf(m.id) >= 0); });
-    var qua = mine.filter(function (t) { return t.dueDate < td; });
-    var hom = mine.filter(function (t) { return t.dueDate === td; });
-    var sap = mine.filter(function (t) { var d = diff(td, t.dueDate); return d >= 1 && d <= 3; });
+    var qua = mine.filter(function (t) { return effDue(t) < td; });
+    var hom = mine.filter(function (t) { return effDue(t) === td; });
+    var sap = mine.filter(function (t) { var d = diff(td, effDue(t)); return d >= 1 && d <= 3; });
     var duyet = tasks().filter(function (t) { return (t.status === 'cho_duyet' || t.status === 'de_xuat') && canAp(m, t); });
     var phong = isLead() ? tasks().filter(function (t) { return eff(t) === 'qua_han'; }) : [];
     var out = '';
@@ -797,7 +802,6 @@
     var btns = [], main = [];
     if (t.status === 'de_xuat' && canAp) { main.push('<button class="btn dan" data-op="reject">Không duyệt</button>'); main.push('<button class="btn" data-op="revise">Yêu cầu sửa</button>'); main.push('<button class="btn ok" data-op="accept">' + ic('check') + 'Duyệt, triển khai</button>'); }
     if (t.status === 'de_xuat' && t.creatorId === m.id) { main.push('<button class="btn dan" data-op="withdraw">Rút đề xuất</button>'); main.push('<button class="btn pri" data-edit>' + ic('edit') + 'Sửa đề xuất</button>'); }
-    if (canWork && t.status === 'chua') main.push('<button class="btn" data-op="start">Bắt đầu làm</button>');
     if (t.assigneeId === m.id && (t.status === 'chua' || t.status === 'dang')) main.push('<button class="btn pri" data-op="submit">' + ic('check') + 'Báo hoàn thành</button>');
     var nxt = nextApprover(t, m.id);
     if (canAp && t.status === 'cho_duyet') { main.push('<button class="btn" data-op="return">Trả lại</button>'); main.push('<button class="btn ok" data-op="approve">' + ic('check') + (nxt ? 'Duyệt, trình lên' : 'Duyệt, chấm điểm') + '</button>'); }
@@ -824,9 +828,26 @@
       (t.team ? '<dt>Tổ</dt><dd>' + esc(PDT.TEAMS[t.team] || t.team) + '</dd>' : '') +
       (t.category ? '<dt>Danh mục</dt><dd>' + esc(t.category) + '</dd>' : '') +
       '<dt>Thời gian</dt><dd>' + ddmmyyyy(startOf(t)) + ' → ' + ddmmyyyy(t.dueDate) + '</dd>' +
+      (t.innerDue ? '<dt>Hạn cho người xử lý</dt><dd><b>' + ddmmyyyy(t.innerDue) + '</b> <span class="small muted">(trước hạn chính để kịp kiểm tra)</span></dd>' : '') +
+      (t.parentId ? (function () { var pp = task(t.parentId); return '<dt>Thuộc việc</dt><dd>' + (pp ? '<a href="#" data-openparent="' + pp.id + '">' + esc(pp.code + ' – ' + pp.title) + '</a> <span class="small muted">(hạn ' + ddmmyyyy(pp.dueDate) + ')</span>' : '—') + '</dd>'; })() : '') +
       (t.doneDate ? '<dt>Hoàn thành</dt><dd>' + ddmmyyyy(t.doneDate) + (t.score != null ? ' · <b>' + t.score + ' điểm</b>' : '') + '</dd>' : '') +
       (pl ? '<dt>Thuộc kế hoạch</dt><dd>' + esc(pl) + '</dd>' : '') + '</dl>' +
       (t.desc ? '<div class="mt" style="white-space:pre-wrap">' + esc(t.desc) + '</div>' : '') + '</div>';
+    var kids = t.parentId ? [] : kidsOf(t);
+    var canSplit = !t.parentId && (t.status === 'chua' || t.status === 'dang') && (t.assigneeId === m.id || canMan);
+    /* Nút Chia việc đặt ở thanh nút dưới, ngay sau Chuyển xử lý */
+    if (canSplit) {
+      var fi = -1; main.forEach(function (b, i) { if (b.indexOf('data-op="forward"') >= 0) fi = i; });
+      main.splice(fi + 1, 0, '<button class="btn pri" data-split>' + ic('plus') + 'Chia việc</button>');
+    }
+    if (kids.length || canSplit) {
+      var kd = kids.filter(function (c) { return c.status === 'xong'; }).length;
+      html += '<div class="dh"><div style="display:flex;justify-content:space-between;align-items:center"><b>Phần việc (' + kd + '/' + kids.length + ' xong)</b>' +
+        '</div>' +
+        (kids.length ? '<div class="card list mt">' + kids.sort(function (a, b) { return (a.dueDate || '') < (b.dueDate || '') ? -1 : 1; }).map(function (c) { return taskRow(c); }).join('') + '</div>' +
+          (kd < kids.length && t.assigneeId === m.id ? '<div class="small muted mt">Duyệt xong các phần việc, tổng hợp sản phẩm cuối ở mục Minh chứng rồi mới báo hoàn thành việc này.</div>' : '')
+          : '<div class="small muted mt">Bấm <b>Chia việc</b> ở thanh nút dưới để cắt việc thành nhiều phần, giao cho từng cán bộ (có thể giao cả cho mình), đặt hạn sớm hơn hạn chính để kịp tổng hợp, kiểm tra.</div>') + '</div>';
+    }
     var atts = t.attachments || [];
     if (atts.length || canMan) html += '<div class="dh"><div style="display:flex;justify-content:space-between;align-items:center"><b>Tài liệu kèm theo (' + atts.length + ')</b>' +
       (canMan && t.status !== 'huy' ? '<span class="btns"><button class="btn sm" data-attlink>' + ic('link') + 'Dán link</button>' + (DEMO ? '' : '<button class="btn sm" data-attfile>' + ic('clip') + 'Tải tệp</button>') + '</span>' : '') + '</div>' +
@@ -894,11 +915,13 @@
             { name: 'collaborators', label: 'Phối hợp (không bắt buộc)', type: 'checks', value: [], options: fopts.map(function (u) { return [u.id, u.name]; }) },
             { name: 'watcherIds', label: 'Theo dõi (nhận tin khi việc đổi trạng thái)', type: 'checks', value: [], options: activeUsers().filter(function (u) { return u.id !== me().id; }).map(function (u) { return [u.id, u.name]; }) },
             { name: 'ccIds', label: 'Để biết', type: 'checks', value: [], options: activeUsers().filter(function (u) { return u.id !== me().id; }).map(function (u) { return [u.id, u.name]; }) },
+            { name: 'innerDue', label: 'Hạn cho người nhận', type: 'date', value: (function () { var v = addDays(t.dueDate, -2); return v < today() ? (t.dueDate < today() ? today() : t.dueDate) : v; })(), hint: 'Đặt sớm hơn hạn chính (' + ddmmyyyy(t.dueDate) + ') để anh/chị kịp kiểm tra, tổng hợp trước khi trình.' },
             { name: 'note', label: 'Ý kiến chỉ đạo', type: 'textarea' }
           ], 'Chuyển xử lý').then(function (r) {
             if (!r) return;
             if (!r.toId) { toast('Chưa chọn người chủ trì xử lý'); return; }
-            run({ id: t.id, op: 'forward', toId: r.toId, collaborators: (r.collaborators || []).filter(function (id) { return id !== r.toId; }), watcherIds: r.watcherIds || [], ccIds: r.ccIds || [], note: r.note }, 'Đã chuyển xử lý');
+            if (r.innerDue && r.innerDue > t.dueDate) { toast('Hạn cho người nhận phải trước hoặc bằng ' + ddmmyyyy(t.dueDate)); return; }
+            run({ id: t.id, op: 'forward', toId: r.toId, collaborators: (r.collaborators || []).filter(function (id) { return id !== r.toId; }), watcherIds: r.watcherIds || [], ccIds: r.ccIds || [], innerDue: r.innerDue || '', note: r.note }, 'Đã chuyển xử lý');
           });
         } else if (op === 'approve') {
           var def = PDT.defaultScore(t, sett());
@@ -919,6 +942,8 @@
             if (!r.dueDate || r.dueDate < today()) { toast('Hạn hoàn thành phải từ hôm nay trở đi'); return; }
             run({ id: t.id, op: 'accept', assigneeId: r.assigneeId, dueDate: r.dueDate, priority: r.priority, note: r.note }, 'Đã duyệt, việc chuyển sang triển khai');
           });
+        } else if (op === 'submit' && kidsOf(t).some(function (c) { return c.status !== 'xong'; })) {
+          toast('Còn phần việc chưa hoàn thành. Duyệt xong các phần việc rồi mới báo hoàn thành việc chính.');
         } else if (op === 'return' || op === 'cancel' || op === 'submit' || op === 'reopen' || op === 'reject' || op === 'revise' || op === 'withdraw') {
           var lb = { return: ['Trả lại công việc', 'Lý do, yêu cầu hoàn thiện', 'Trả lại'], cancel: ['Hủy công việc', 'Lý do hủy', 'Hủy việc'], submit: ['Báo hoàn thành', 'Kết quả, ghi chú (không bắt buộc)', 'Gửi'], reopen: ['Mở lại công việc', 'Lý do', 'Mở lại'],
             reject: ['Không duyệt đề xuất', 'Lý do (gửi người đề xuất) *', 'Không duyệt'], revise: ['Yêu cầu chỉnh sửa đề xuất', 'Nội dung cần chỉnh sửa *', 'Gửi yêu cầu'], withdraw: ['Rút đề xuất', 'Lý do (không bắt buộc)', 'Rút đề xuất'] }[op];
@@ -934,6 +959,12 @@
       };
     });
     var ed = ov.querySelector('[data-edit]'); if (ed) ed.onclick = function () { openTaskForm(task(t.id), { after: reload }); };
+    var sp = ov.querySelector('[data-split]'); if (sp) sp.onclick = function () {
+      var sug = addDays(t.dueDate, -2); if (sug < today()) sug = t.dueDate < today() ? today() : t.dueDate;
+      openTaskForm(null, { parentId: t.id, team: t.team, dueDate: sug, after: reload });
+    };
+    ov.querySelectorAll('.dh [data-task]').forEach(function (el) { el.onclick = function () { openTask(el.getAttribute('data-task')); }; });
+    var op0 = ov.querySelector('[data-openparent]'); if (op0) op0.onclick = function (e) { e.preventDefault(); openTask(op0.getAttribute('data-openparent')); };
     var atl = ov.querySelector('[data-attlink]');
     if (atl) atl.onclick = function () {
       ask('Thêm tài liệu kèm theo', [{ name: 'name', label: 'Tên tài liệu', ph: 'Ví dụ: Công văn số … của Bộ' }, { name: 'url', label: 'Đường dẫn (Google Drive, OneDrive…)', type: 'url', ph: 'https://' }], 'Thêm')
@@ -1020,9 +1051,12 @@
     opts = opts || {};
     var m = me(), isNew = !t, propose = !!opts.propose;
     t = t || opts.draft || { title: opts.title || '', desc: '', assigneeId: opts.assigneeId || (propose ? m.id : ''), collaborators: [], team: opts.team || m.team || '', priority: 'thuong', category: '', startDate: today(), dueDate: opts.dueDate || addDays(today(), 7), planItem: opts.planItem || '' };
-    var assignable = activeUsers().filter(function (u) { return propose ? true : PDT.canAssignTo(m, u); });
+    var parentT = opts.parentId ? task(opts.parentId) : null;
+    if (parentT) propose = false;
+    var assignable = activeUsers().filter(function (u) { return parentT ? (u.id === m.id || PDT.canAssignTo(m, u)) : propose ? true : PDT.canAssignTo(m, u); });
     if (!assignable.length) { assignable = [m]; propose = true; }
     var html = '<form id="tf">' +
+      (parentT ? '<div class="demo" style="background:var(--primary-soft);border-color:transparent;color:var(--primary)">Phần việc của <b>' + esc(parentT.code + ' – ' + parentT.title) + '</b> (hạn chính ' + ddmmyyyy(parentT.dueDate) + '). Hạn phần việc đặt sớm hơn để kịp tổng hợp, kiểm tra. Có thể giao cho chính mình phần việc mình làm.</div>' : '') +
       (propose && isNew ? '<div class="demo" style="background:var(--primary-soft);border-color:transparent;color:var(--primary)">Đề xuất được gửi ' + (isTL() ? 'lãnh đạo Phòng' : 'Tổ trưởng, Tổ phó và lãnh đạo Phòng') + ' duyệt. Khi được duyệt, việc tự chuyển sang triển khai, anh/chị là người thực hiện và nhận thông báo.</div>' : '') +
       '<div class="fld"><label>Tên công việc *</label><input class="inp" name="title" required value="' + esc(t.title) + '"></div>' +
       '<div class="fld"><label>Nội dung, yêu cầu sản phẩm</label><textarea class="inp" name="desc">' + esc(t.desc) + '</textarea></div>' +
@@ -1046,7 +1080,7 @@
         '<input type="file" id="attin" multiple hidden><div class="hint">Công văn, biểu mẫu, dữ liệu gốc… Mỗi tệp tối đa 50 MB; tệp lớn hơn hãy dán link Google Drive.</div></div>' : '') +
       '<div class="fld"><label>Thuộc kế hoạch, nhiệm vụ trọng tâm</label><select class="inp" name="planItem">' + planOptions().map(function (o) { return '<option value="' + esc(o[0]) + '"' + (o[0] === t.planItem ? ' selected' : '') + '>' + esc(o[1]) + '</option>'; }).join('') + '</select></div>' +
       '</form>';
-    var ov = openModal(isNew ? (propose ? 'Đề xuất công việc' : 'Giao việc mới') : 'Sửa công việc', html, { foot: '<button class="btn" data-x>Hủy</button><button class="btn pri" data-save>' + (isNew ? (propose ? 'Gửi đề xuất' : 'Giao việc') : 'Lưu') + '</button>' });
+    var ov = openModal(isNew ? (parentT ? 'Giao phần việc' : propose ? 'Đề xuất công việc' : 'Giao việc mới') : 'Sửa công việc', html, { foot: '<button class="btn" data-x>Hủy</button><button class="btn pri" data-save>' + (isNew ? (parentT ? 'Giao phần việc' : propose ? 'Gửi đề xuất' : 'Giao việc') : 'Lưu') + '</button>' });
     var f = ov.querySelector('#tf');
     f.assigneeId.onchange = function () { var u = user(f.assigneeId.value); if (u && u.team && isNew) f.team.value = u.team; };
     var pend = (opts.draft && opts.draft.attachments) ? opts.draft.attachments.slice() : [], pendFiles = [];
@@ -1076,7 +1110,8 @@
       if (!f.assigneeId.value) { toast('Chưa chọn người phụ trách'); return; }
       if (!f.dueDate.value) { toast('Chưa chọn hạn'); return; }
       if (f.startDate.value && f.startDate.value > f.dueDate.value) { toast('Ngày bắt đầu sau hạn hoàn thành'); return; }
-      if (isNew && !ov._dupOk) {
+      if (parentT && f.dueDate.value > parentT.dueDate) { toast('Hạn phần việc phải trước hoặc bằng hạn việc chính ' + ddmmyyyy(parentT.dueDate)); return; }
+      if (isNew && !ov._dupOk && !parentT) {
         var dups = findDup(f.title.value);
         if (dups.length) {
           ask('Công việc đã có', [{ type: 'info', html: 'Có ' + dups.length + ' công việc trùng hoặc gần giống đang thực hiện:<br><br>' + dups.map(function (z) {
@@ -1088,7 +1123,7 @@
         }
       }
       var x = { id: t.id, title: f.title.value, desc: f.desc.value, assigneeId: f.assigneeId.value, team: f.team.value, priority: f.priority.value, category: f.category.value,
-        startDate: f.startDate.value, dueDate: f.dueDate.value, planItem: f.planItem.value, propose: propose, allowDup: !!ov._dupOk, attachments: isNew ? pend : undefined, reason: f.reason ? f.reason.value : undefined,
+        startDate: f.startDate.value, dueDate: f.dueDate.value, planItem: f.planItem.value, propose: propose, allowDup: !!ov._dupOk, parentId: parentT ? parentT.id : undefined, attachments: isNew ? pend : undefined, reason: f.reason ? f.reason.value : undefined,
         collaborators: Array.prototype.slice.call(f.querySelectorAll('[name=col]:checked')).map(function (c) { return c.value; }) };
       ['dir', 'cc', 'wat'].forEach(function (k, i) { x[['directorIds', 'ccIds', 'watcherIds'][i]] = Array.prototype.slice.call(f.querySelectorAll('[name=' + k + ']:checked')).map(function (c) { return c.value; }); });
       var local = function (d) {

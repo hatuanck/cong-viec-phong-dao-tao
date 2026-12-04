@@ -6,7 +6,7 @@
  */
 var PDT = (function () {
   'use strict';
-  var VERSION = '1.17.0';
+  var VERSION = '1.19.0';
 
   /* ---------- Cấu trúc dữ liệu (mỗi bảng = một trang tính) ---------- */
   var SCHEMA = {
@@ -15,7 +15,7 @@ var PDT = (function () {
       num: ['sort'], bool: ['active', 'mustChange', 'pending'], json: []
     },
     Tasks: {
-      fields: ['id', 'code', 'title', 'desc', 'assigneeId', 'collaborators', 'creatorId', 'team', 'priority', 'category', 'status', 'progress', 'startDate', 'dueDate', 'doneDate', 'submittedAt', 'approvedBy', 'score', 'planItem', 'evidence', 'createdAt', 'updatedAt', 'attachments', 'giverId', 'handlers', 'pendingApprover', 'directorIds', 'ccIds', 'watcherIds'],
+      fields: ['id', 'code', 'title', 'desc', 'assigneeId', 'collaborators', 'creatorId', 'team', 'priority', 'category', 'status', 'progress', 'startDate', 'dueDate', 'doneDate', 'submittedAt', 'approvedBy', 'score', 'planItem', 'evidence', 'createdAt', 'updatedAt', 'attachments', 'giverId', 'handlers', 'pendingApprover', 'directorIds', 'ccIds', 'watcherIds', 'parentId', 'innerDue'],
       num: ['progress', 'score'], bool: [], json: ['collaborators', 'evidence', 'attachments', 'handlers', 'directorIds', 'ccIds', 'watcherIds']
     },
     Logs: { fields: ['id', 'taskId', 'userId', 'kind', 'text', 'at', 'meta'], num: [], bool: [], json: ['meta'] },
@@ -205,6 +205,8 @@ var PDT = (function () {
   function canWork(u, t) { return u && t && (t.assigneeId === u.id || canManage(u, t)); }
   function effStatus(t, today) {
     if ((t.status === 'chua' || t.status === 'dang') && t.dueDate && t.dueDate < today) return 'qua_han';
+    /* Việc đã giao và đã tới ngày bắt đầu thì là Đang làm, không cần bấm Bắt đầu */
+    if (t.status === 'chua' && (!t.startDate || t.startDate <= today)) return 'dang';
     return t.status;
   }
   function defaultScore(t, settings) {
@@ -282,6 +284,28 @@ var PDT = (function () {
     function proposalApprovers(t) {
       var cr = userById(t.creatorId);
       return users().filter(function (u) { return u.active && u.id !== t.creatorId && canApprove(u, t, cr); }).map(function (u) { return u.id; });
+    }
+    function childEvent(c, me, op) {
+      if (!c.parentId) return;
+      var p = store.all('Tasks').filter(function (o) { return o.id === c.parentId; })[0]; if (!p) return;
+      var kids = store.all('Tasks').filter(function (o) { return o.parentId === p.id && o.id !== c.id && o.status !== 'huy'; });
+      if (c.status !== 'huy') kids.push(c);
+      var done = kids.filter(function (o) { return o.status === 'xong'; }).length;
+      if ((p.status === 'chua' || p.status === 'dang') && kids.length) {
+        p.progress = Math.max(p.progress || 0, Math.round(done / kids.length * 90)); if (p.progress > 0) p.status = 'dang';
+        p.updatedAt = env.nowIso(); store.put('Tasks', p);
+      }
+      var cu = userById(c.assigneeId);
+      log(p.id, me.id, 'status', op + ': ' + c.title, flow(op + ': ' + c.title + (cu ? ' (' + cu.name + ')' : '') + ' – đã xong ' + done + '/' + kids.length + ' phần việc', {}));
+      if (done === kids.length && kids.length && c.status === 'xong')
+        notify([p.assigneeId], 'Đủ ' + done + '/' + kids.length + ' phần việc của "' + p.title + '". Anh/chị tổng hợp sản phẩm cuối, nộp minh chứng và báo hoàn thành.', p.id, null, 'theo_doi');
+    }
+    /* Vị trí lưu tệp trên Drive: Tháng giao việc / Mã - Tên việc [/ Phần việc] / Minh chứng | Tài liệu kèm theo; tên tệp có ngày */
+    function placeOf(t, target) {
+      var p = t.parentId ? store.all('Tasks').filter(function (o) { return o.id === t.parentId; })[0] : null;
+      return { id: t.id, code: t.code, title: t.title, month: String((p || t).createdAt || env.nowIso()).slice(0, 7),
+        parent: p ? { id: p.id, code: p.code, title: p.title } : null,
+        kind: target === 'attachment' ? 'Tài liệu kèm theo' : 'Minh chứng', date: env.today() };
     }
     function involved(t) { return [t.assigneeId, t.creatorId, t.giverId].concat(t.collaborators || [], t.handlers || []); }
     function nextCode() {
@@ -404,6 +428,16 @@ var PDT = (function () {
       if (!assignee) err('Người phụ trách không hợp lệ.');
       var fields = ['title', 'desc', 'priority', 'category', 'startDate', 'dueDate', 'planItem'];
       var now = env.nowIso();
+      var parent = null;
+      if (!x.id && x.parentId) { /* Chia việc: người chủ trì việc chính giao từng phần cho cán bộ, hạn sớm hơn hạn chính */
+        parent = task(x.parentId);
+        if (parent.parentId) err('Phần việc không chia tiếp được.');
+        if (!(parent.assigneeId === me.id || canManage(me, parent))) err('Chỉ người chủ trì việc chính chia việc.');
+        if (parent.status !== 'chua' && parent.status !== 'dang') err('Việc chính không ở trạng thái đang thực hiện.');
+        if (x.dueDate > parent.dueDate) err('Hạn phần việc phải trước hoặc bằng hạn việc chính (' + parent.dueDate.split('-').reverse().join('/') + ').');
+        if (assignee.id !== me.id && !canAssignTo(me, assignee)) err('Không có quyền giao phần việc cho người này.');
+        x.propose = false; x.allowDup = true; x.team = parent.team;
+      }
       if (!x.id && !x.allowDup) {
         var nt = normTitle(x.title), dup = store.all('Tasks').filter(function (o) {
           if (o.status === 'huy' || o.status === 'xong' || normTitle(o.title) !== nt) return false;
@@ -423,13 +457,16 @@ var PDT = (function () {
         t.assigneeId = assignee.id;
         t.collaborators = (x.collaborators || []).filter(function (id) { return id !== assignee.id; });
         t.team = x.team || assignee.team || me.team || '';
-        var direct = canAssignTo(me, assignee) && !x.propose;
+        var direct = parent ? true : canAssignTo(me, assignee) && !x.propose;
         t.status = direct ? (t.startDate <= today0() ? 'dang' : 'chua') : 'de_xuat'; /* giao xong là Đang làm, không cần bấm Bắt đầu */
         t.handlers = []; t.pendingApprover = '';
         t.directorIds = validIds(x.directorIds).filter(function (id) { return isLead(userById(id)); });
         t.ccIds = validIds(x.ccIds); t.watcherIds = validIds(x.watcherIds);
         t.giverId = direct ? me.id : '';
+        t.parentId = parent ? parent.id : '';
         store.put('Tasks', t);
+        if (parent) log(parent.id, me.id, 'status', 'Giao phần việc cho ' + assignee.name + ': ' + t.title,
+          flow('Giao phần việc: ' + t.title + ' (hạn ' + t.dueDate.split('-').reverse().join('/') + ')', { chu_tri: [t.assigneeId], phoi_hop: t.collaborators }));
         if (direct) {
           log(t.id, me.id, 'create', 'Giao việc cho ' + assignee.name, flow('Giao việc', { chi_dao: t.directorIds, chu_tri: [t.assigneeId], phoi_hop: t.collaborators, de_biet: t.ccIds, theo_doi: t.watcherIds }));
           notify([t.assigneeId].concat(t.collaborators), me.name + ' giao việc: ' + t.title + ' (hạn ' + t.dueDate.split('-').reverse().join('/') + ')', t.id, me.id, 'giao_viec');
@@ -503,6 +540,10 @@ var PDT = (function () {
           if (!to || !to.active || to.id === me.id) err('Chưa chọn người nhận xử lý.');
           if (!canAssignTo(me, to)) err('Không có quyền chuyển xử lý cho người này.');
           var col = validIds(d.collaborators).filter(function (id) { return id !== to.id && id !== me.id; });
+          if (d.innerDue) {
+            if (d.innerDue > t.dueDate) err('Hạn cho người nhận phải trước hoặc bằng hạn của việc (' + t.dueDate.split('-').reverse().join('/') + ').');
+            t.innerDue = d.innerDue;
+          }
           t.handlers = (t.handlers || []).concat([me.id]);
           if (!t.giverId) t.giverId = t.creatorId;
           t.assigneeId = to.id;
@@ -512,25 +553,30 @@ var PDT = (function () {
           var cc = validIds(d.ccIds).filter(function (id) { return (t.ccIds || []).indexOf(id) < 0; });
           t.watcherIds = (t.watcherIds || []).concat(wat); t.ccIds = (t.ccIds || []).concat(cc);
           if (wat.length || cc.length) notify(wat.concat(cc), who + ' chuyển xử lý "' + t.title + '" cho ' + to.name + ' (anh/chị ' + (wat.length ? 'theo dõi' : 'để biết') + ')', t.id, me.id, 'theo_doi');
-          log(t.id, me.id, 'status', 'Chuyển xử lý cho ' + to.name + (d.note ? '. Ý kiến: ' + d.note : ''), flow('Chuyển xử lý', { chu_tri: [to.id], phoi_hop: col, de_biet: cc, theo_doi: wat }));
-          notify([to.id].concat(col), who + ' chuyển xử lý: ' + t.title + ' (hạn ' + t.dueDate.split('-').reverse().join('/') + ')' + (d.note ? ' – ' + d.note : ''), t.id, me.id, 'giao_viec');
+          log(t.id, me.id, 'status', 'Chuyển xử lý cho ' + to.name + (d.note ? '. Ý kiến: ' + d.note : ''), flow('Chuyển xử lý' + (t.innerDue ? ' (hạn ' + t.innerDue.split('-').reverse().join('/') + ')' : ''), { chu_tri: [to.id], phoi_hop: col, de_biet: cc, theo_doi: wat }));
+          notify([to.id].concat(col), who + ' chuyển xử lý: ' + t.title + ' (hạn ' + (t.innerDue || t.dueDate).split('-').reverse().join('/') + ')' + (d.note ? ' – ' + d.note : ''), t.id, me.id, 'giao_viec');
           notify(followers(t).concat([t.giverId]), who + ' chuyển xử lý "' + t.title + '" cho ' + to.name, t.id, me.id, 'theo_doi');
           break;
         case 'submit':
           if (t.assigneeId !== me.id) err('Chỉ người chủ trì xử lý báo hoàn thành. Tổ trưởng, lãnh đạo Phòng duyệt kết quả khi người chủ trì báo.');
           if (t.status !== 'chua' && t.status !== 'dang') err('Không thể báo hoàn thành.');
+          var openKids = store.all('Tasks').filter(function (o) { return o.parentId === t.id && o.status !== 'xong' && o.status !== 'huy'; });
+          if (openKids.length) err('Còn ' + openKids.length + ' phần việc chưa hoàn thành (' + openKids.map(function (o) { return o.code; }).join(', ') + '). Duyệt xong các phần việc, tổng hợp sản phẩm rồi mới báo hoàn thành việc chính.');
           t.progress = 100; t.submittedAt = today;
+          var selfPart = t.parentId && (t.giverId || t.creatorId) === me.id;
           var ladder = approvalLadder(t, userById).filter(function (id) { return id !== me.id; });
           var approvers = ladder.length ? [ladder[0]] : approversOf(t).filter(function (id) { return id !== me.id; });
-          if (!approvers.length || (!ladder.length && isLead(me))) {
+          if (selfPart || !approvers.length || (!ladder.length && isLead(me))) {
             t.status = 'xong'; t.doneDate = today; t.approvedBy = me.id; t.score = defaultScore(t, st); t.pendingApprover = '';
             log(t.id, me.id, 'status', 'Hoàn thành' + (d.note ? ': ' + d.note : ''), flow('Hoàn thành', {}));
             notify(followers(t), who + ' đã hoàn thành: ' + t.title, t.id, me.id, 'theo_doi');
+            childEvent(t, me, 'Hoàn thành phần việc');
           } else {
             t.status = 'cho_duyet'; t.pendingApprover = ladder.length ? ladder[0] : '';
             log(t.id, me.id, 'status', 'Báo hoàn thành, chờ duyệt' + (d.note ? ': ' + d.note : ''), flow('Báo cáo kết quả', { duyet: approvers }));
             notify(approvers, who + ' báo hoàn thành: ' + t.title, t.id, me.id, 'cho_duyet');
             notify(followers(t), who + ' báo hoàn thành: ' + t.title, t.id, me.id, 'theo_doi');
+            childEvent(t, me, 'Báo cáo phần việc');
           }
           break;
         case 'approve':
@@ -548,6 +594,7 @@ var PDT = (function () {
           t.score = d.score != null && d.score !== '' ? Math.max(0, Math.min(100, Number(d.score))) : defaultScore(t, st);
           log(t.id, me.id, 'status', 'Duyệt hoàn thành, điểm ' + t.score + (d.note ? ': ' + d.note : ''), flow('Duyệt hoàn thành (' + t.score + ' điểm)', { chu_tri: [t.assigneeId] }));
           notify(involved(t).concat(followers(t)), who + ' đã duyệt hoàn thành: ' + t.title + ' (' + t.score + ' điểm)', t.id, me.id, 'duyet');
+          childEvent(t, me, 'Duyệt phần việc');
           break;
         case 'return':
           if (!canApprove(me, t, userById(t.creatorId)) || t.status !== 'cho_duyet') err('Không có quyền trả lại việc này.');
@@ -555,6 +602,7 @@ var PDT = (function () {
           log(t.id, me.id, 'status', 'Trả lại để hoàn thiện' + (d.note ? ': ' + d.note : ''), flow('Trả lại', { chu_tri: [t.assigneeId], de_biet: (t.handlers || []).filter(function (id) { return id !== me.id; }) }));
           notify([t.assigneeId], who + ' trả lại: ' + t.title + (d.note ? ' – ' + d.note : ''), t.id, me.id, 'tra_lai');
           notify((t.handlers || []).concat(followers(t)), who + ' trả lại "' + t.title + '" để hoàn thiện' + (d.note ? ': ' + d.note : ''), t.id, me.id, 'theo_doi');
+          childEvent(t, me, 'Trả lại phần việc');
           break;
         case 'reopen':
           if (!canApprove(me, t) || t.status !== 'xong') err('Không thể mở lại.');
@@ -631,7 +679,7 @@ var PDT = (function () {
       var url = String(d.url || '').trim(), name = String(d.name || '').trim();
       if (d.base64) {
         if (!env.saveFile) err('Bản dùng thử chưa tải tệp lên được; hãy dán đường dẫn.');
-        url = env.saveFile(name || 'minh-chung', d.mime || 'application/octet-stream', d.base64, t.code);
+        url = env.saveFile(name || 'minh-chung', d.mime || 'application/octet-stream', d.base64, placeOf(t, 'evidence'));
       }
       if (!/^https?:\/\//i.test(url)) err('Đường dẫn minh chứng phải bắt đầu bằng http:// hoặc https://');
       t.evidence = (t.evidence || []).concat([{ id: env.uuid(), name: name || url, url: url, by: me.id, at: env.nowIso() }]);
@@ -648,7 +696,7 @@ var PDT = (function () {
       var url = String(d.url || '').trim(), name = String(d.name || '').trim();
       if (d.base64) {
         if (!env.saveFile) err('Bản dùng thử chưa tải tệp lên được; hãy dán đường dẫn.');
-        url = env.saveFile(name || 'tai-lieu', d.mime || 'application/octet-stream', d.base64, t.code);
+        url = env.saveFile(name || 'tai-lieu', d.mime || 'application/octet-stream', d.base64, placeOf(t, 'attachment'));
       }
       if (!/^https?:\/\//i.test(url)) err('Đường dẫn phải bắt đầu bằng http:// hoặc https://');
       t.attachments = (t.attachments || []).concat([{ id: env.uuid(), name: name || url, url: url, by: me.id, at: env.nowIso() }]);
@@ -824,7 +872,7 @@ var PDT = (function () {
       var size = Number(d.size) || 0, name = String(d.name || 'tep').slice(0, 200), mime = d.mime || 'application/octet-stream';
       if (size <= 0) err('Tệp rỗng.');
       if (size > MAX_FILE) err('Tệp lớn hơn 50 MB; hãy đưa lên Google Drive rồi dán link.');
-      var session = env.uploadStart(name, mime, size, t.code);
+      var session = env.uploadStart(name, mime, size, placeOf(t, target));
       var id = env.uuid();
       env.cache.put('up_' + id, JSON.stringify({ u: me.id, t: t.id, g: target, n: name, m: mime, z: size, s: session }));
       return { uploadId: id, chunk: CHUNK };
@@ -852,11 +900,15 @@ var PDT = (function () {
         if (!t.dueDate) return;
         var who = [t.assigneeId].concat(t.collaborators || []);
         if (t.status === 'chua' || t.status === 'dang') {
-          var dd = dayDiff(today, t.dueDate);
+          var dd = dayDiff(today, t.innerDue || t.dueDate);
+          if (t.innerDue && t.innerDue < t.dueDate) {
+            var dm = dayDiff(today, t.dueDate);
+            if (dm < 0 && (dm === -1 || (-dm) % 3 === 0)) { notify([t.giverId || t.creatorId], 'Quá hạn ' + (-dm) + ' ngày: ' + t.title + ' (' + t.progress + '%)', t.id, null, 'qua_han'); n++; }
+          }
           if (dd >= 0 && dd <= 3) {
             notify(who, (dd === 0 ? 'Hôm nay đến hạn: ' : dd === 1 ? 'Ngày mai đến hạn: ' : 'Còn ' + dd + ' ngày đến hạn: ') + t.title + ' (' + t.progress + '%)', t.id, null, 'sap_han'); n++;
           } else if (dd < 0 && (dd === -1 || (-dd) % 3 === 0)) {
-            notify(who.concat([t.giverId || t.creatorId], t.handlers || []), 'Quá hạn ' + (-dd) + ' ngày: ' + t.title + ' (' + t.progress + '%)', t.id, null, 'qua_han'); n++;
+            notify(who.concat(t.innerDue ? [] : [t.giverId || t.creatorId], t.handlers || []), 'Quá hạn ' + (-dd) + ' ngày: ' + t.title + ' (' + t.progress + '%)', t.id, null, 'qua_han'); n++;
           }
         } else if (t.status === 'de_xuat' && t.createdAt) {
           var wd = dayDiff(String(t.createdAt).slice(0, 10), today);
