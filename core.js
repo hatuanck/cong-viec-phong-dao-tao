@@ -6,7 +6,7 @@
  */
 var PDT = (function () {
   'use strict';
-  var VERSION = '1.16.0';
+  var VERSION = '1.17.0';
 
   /* ---------- Cấu trúc dữ liệu (mỗi bảng = một trang tính) ---------- */
   var SCHEMA = {
@@ -194,6 +194,10 @@ var PDT = (function () {
       out.push(id);
     });
     return out;
+  }
+  function normTitle(s) {
+    return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd')
+      .replace(/[^a-z0-9]+/g, ' ').trim();
   }
   /* Đầu việc: phần người không có quyền xem chi tiết vẫn thấy */
   var HEAD_FIELDS = ['id', 'code', 'title', 'assigneeId', 'team', 'status', 'priority', 'startDate', 'dueDate', 'progress', 'submittedAt', 'doneDate', 'createdAt', 'updatedAt'];
@@ -400,6 +404,14 @@ var PDT = (function () {
       if (!assignee) err('Người phụ trách không hợp lệ.');
       var fields = ['title', 'desc', 'priority', 'category', 'startDate', 'dueDate', 'planItem'];
       var now = env.nowIso();
+      if (!x.id && !x.allowDup) {
+        var nt = normTitle(x.title), dup = store.all('Tasks').filter(function (o) {
+          if (o.status === 'huy' || o.status === 'xong' || normTitle(o.title) !== nt) return false;
+          var oa = userById(o.assigneeId);
+          return canView(me, o, userById(o.creatorId), oa) || (o.status !== 'de_xuat' && !isLead(oa));
+        })[0];
+        if (dup) { var da = userById(dup.assigneeId); err('Công việc đã có: ' + dup.code + ' – ' + dup.title + (da ? ' (' + da.name + ' phụ trách)' : '') + '. Mở việc đó để phối hợp, hoặc đặt tên khác nếu là việc mới.'); }
+      }
       if (!x.id) {
         var t = { id: env.uuid(), code: nextCode(), creatorId: me.id, progress: 0, evidence: [], createdAt: now, updatedAt: now };
         t.attachments = (x.attachments || []).slice(0, 20).filter(function (a) { return /^https?:\/\//i.test(String(a.url || '')); })
@@ -496,7 +508,11 @@ var PDT = (function () {
           t.assigneeId = to.id;
           if (t.status === 'chua' && (!t.startDate || t.startDate <= today)) t.status = 'dang';
           t.collaborators = validIds((t.collaborators || []).concat(col)).filter(function (id) { return id !== to.id; });
-          log(t.id, me.id, 'status', 'Chuyển xử lý cho ' + to.name + (d.note ? '. Ý kiến: ' + d.note : ''), flow('Chuyển xử lý', { chu_tri: [to.id], phoi_hop: col }));
+          var wat = validIds(d.watcherIds).filter(function (id) { return (t.watcherIds || []).indexOf(id) < 0; });
+          var cc = validIds(d.ccIds).filter(function (id) { return (t.ccIds || []).indexOf(id) < 0; });
+          t.watcherIds = (t.watcherIds || []).concat(wat); t.ccIds = (t.ccIds || []).concat(cc);
+          if (wat.length || cc.length) notify(wat.concat(cc), who + ' chuyển xử lý "' + t.title + '" cho ' + to.name + ' (anh/chị ' + (wat.length ? 'theo dõi' : 'để biết') + ')', t.id, me.id, 'theo_doi');
+          log(t.id, me.id, 'status', 'Chuyển xử lý cho ' + to.name + (d.note ? '. Ý kiến: ' + d.note : ''), flow('Chuyển xử lý', { chu_tri: [to.id], phoi_hop: col, de_biet: cc, theo_doi: wat }));
           notify([to.id].concat(col), who + ' chuyển xử lý: ' + t.title + ' (hạn ' + t.dueDate.split('-').reverse().join('/') + ')' + (d.note ? ' – ' + d.note : ''), t.id, me.id, 'giao_viec');
           notify(followers(t).concat([t.giverId]), who + ' chuyển xử lý "' + t.title + '" cho ' + to.name, t.id, me.id, 'theo_doi');
           break;
@@ -932,7 +948,7 @@ var PDT = (function () {
     DEFAULT_SETTINGS: DEFAULT_SETTINGS, NHIEM_VU_2026: NHIEM_VU_2026,
     KIND_TITLE: KIND_TITLE, DOMAIN: DOMAIN, normEmail: normEmail, validEmail: validEmail,
     sha256: sha256, hashPass: hashPass, toRow: toRow, fromRow: fromRow, isoDate: isoDate, dayDiff: dayDiff,
-    isLead: isLead, isTeamLead: isTeamLead, canAssignTo: canAssignTo, canManage: canManage, canApprove: canApprove, canView: canView, approvalLadder: approvalLadder,
+    isLead: isLead, isTeamLead: isTeamLead, canAssignTo: canAssignTo, canManage: canManage, canApprove: canApprove, canView: canView, approvalLadder: approvalLadder, normTitle: normTitle,
     canWork: canWork, effStatus: effStatus, defaultScore: defaultScore, createCore: createCore
   };
 })();

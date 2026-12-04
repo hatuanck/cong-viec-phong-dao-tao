@@ -325,3 +325,13 @@ details.roles .checks { margin-bottom: 6px; }
 .row .pbar.h-ok i { background: #1f8a5b; }
 .row .pbar.h-sap i { background: #e08a12; }
 .row .pbar.h-qua i { background: #d9433b; }
+
+/* Màn hình riêng của cán bộ (1.17) */
+.pcard { display: flex; gap: 14px; align-items: center; margin-bottom: 12px; }
+.pstats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-bottom: 12px; }
+.pst { background: var(--card, #fff); border: 1px solid var(--line); border-radius: 12px; padding: 10px; text-align: center; }
+.pst b { display: block; font-size: 20px; color: var(--primary); }
+.pst span { font-size: 12px; color: var(--muted, #6b7785); }
+.pst.r b { color: #d9433b; } .pst.y b { color: #d08a17; }
+@media (max-width: 560px) { .pstats { grid-template-columns: repeat(3, 1fr); } }
+.fld.roles .checks { margin-bottom: 4px; }
