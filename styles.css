@@ -335,3 +335,6 @@ details.roles .checks { margin-bottom: 6px; }
 .pst.r b { color: #d9433b; } .pst.y b { color: #d08a17; }
 @media (max-width: 560px) { .pstats { grid-template-columns: repeat(3, 1fr); } }
 .fld.roles .checks { margin-bottom: 4px; }
+
+/* Chỉ vẽ các dòng đang nằm trong tầm nhìn (1.21) */
+.list > .row[data-task] { content-visibility: auto; contain-intrinsic-size: auto 78px; }

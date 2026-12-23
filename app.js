@@ -86,11 +86,21 @@
   var D = function () { return S.data || {}; };
   function today() { return (S.data && S.data.today) || iso(new Date()); }
   function me() { return D().me || {}; }
-  function users() { return (D().users || []).slice().sort(function (a, b) { return (a.sort || 99) - (b.sort || 99) || a.name.localeCompare(b.name, 'vi'); }); }
+  /* Tra cứu nhanh theo mã: nhớ vị trí trong danh sách, tự kiểm lại nên không bao giờ trả dữ liệu cũ */
+  function byId(list, id, m) {
+    var i = m.at[id];
+    if (m.list === list && i != null && list[i] && list[i].id === id) return list[i];
+    m.list = list; m.at = {};
+    for (var k = list.length - 1; k >= 0; k--) m.at[list[k].id] = k;
+    return m.at[id] == null ? undefined : list[m.at[id]];
+  }
+  var mUser = { at: {} }, mTask = { at: {} }, mKids = {};
+  var VI = window.Intl && Intl.Collator ? new Intl.Collator('vi') : { compare: function (a, b) { return a < b ? -1 : a > b ? 1 : 0; } };
+  function users() { return (D().users || []).slice().sort(function (a, b) { return (a.sort || 99) - (b.sort || 99) || VI.compare(a.name, b.name); }); }
   function activeUsers() { return users().filter(function (u) { return u.active; }); }
-  function user(id) { return (D().users || []).filter(function (u) { return u.id === id; })[0]; }
+  function user(id) { return id ? byId(D().users || [], id, mUser) : undefined; }
   function tasks() { return D().tasks || []; }
-  function task(id) { return tasks().filter(function (t) { return t.id === id; })[0]; }
+  function task(id) { return id ? byId(tasks(), id, mTask) : undefined; }
   function eff(t) { return PDT.effStatus(t, today()); }
   function sett() { return D().settings || PDT.DEFAULT_SETTINGS; }
   function isLead() { return PDT.isLead(me()); }
@@ -131,18 +141,31 @@
         .catch(function () { return { ok: false, error: 'Không kết nối được máy chủ. Kiểm tra mạng rồi thử lại.' }; });
     }
     return p.then(function (res) {
+      if (res.ob) sendQueued();
       if (!res.ok) { if (res.auth) logout(true); throw new Error(res.error || 'Có lỗi xảy ra.'); }
       return res.data;
     });
   }
+  /* Máy chủ đã lưu xong và xếp thông báo vào hàng đợi: gọi thêm một lượt chạy nền để gửi, người dùng không phải chờ */
+  function sendQueued() {
+    try { fetch(CFG.API_URL, { method: 'POST', body: '{"action":"phat"}', redirect: 'follow', keepalive: true }).catch(function () { }); } catch (e) { }
+  }
   /* Tải dữ liệu: chỉ vẽ lại màn hình khi dữ liệu thật sự thay đổi */
-  var lastSig = '', inflight = 0, syncTimer = null;
+  var lastSig = '', inflight = 0, syncTimer = null, loading = null, drawNo = 0;
   function load(silent) {
+    if (loading) return silent ? loading : loading.then(function () { toast('Dữ liệu đã mới nhất'); });
+    loading = load0(silent);
+    var xong = function () { loading = null; };
+    loading.then(xong, xong);
+    return loading;
+  }
+  function load0(silent) {
     return api('bootstrap').then(function (d) {
       if (inflight > 0) { scheduleSync(1500); return; }  /* đang lưu dở: chờ lưu xong mới đồng bộ */
+      var rev = d.rev; delete d.rev;
       var sig = JSON.stringify(d), changed = sig !== lastSig || !S.data;
-      lastSig = sig;
-      if (!changed) { if (!silent) toast('Dữ liệu đã mới nhất'); return; }
+      lastSig = sig; d.rev = rev;
+      if (!changed) { S.data.rev = rev; if (!silent) toast('Dữ liệu đã mới nhất'); return; }
       var before = S.data ? (S.data.notifs || []).map(function (n) { return n.id; }) : null;
       var oldLogo = S.data && S.data.settings ? S.data.settings.logo : null;
       S.data = d; LS.set('pdt_cache', d);
@@ -178,6 +201,7 @@
   function merge(action, data, r) {
     var d = S.data; if (!d || !r) return;
     if (r.task) upsert(d.tasks, r.task);
+    if (r.deleted) d.tasks = d.tasks.filter(function (x) { return r.deleted.indexOf(x.id) < 0; });
     if (r.note) upsert(d.notes, r.note);
     if (action === 'deleteNote') d.notes = d.notes.filter(function (n) { return n.id !== data.id; });
     if (r.plan) upsert(d.plans, r.plan);
@@ -445,7 +469,14 @@
   var ST_LABEL = PDT.STATUS;
   function stPill(t) { var s = eff(t); return '<span class="pill"><i class="bg-' + s + '"></i>' + ST_LABEL[s] + '</span>'; }
   function effDue(t) { return t.innerDue && t.assigneeId === (me() || {}).id ? t.innerDue : t.dueDate; }
-  function kidsOf(t) { return tasks().filter(function (c) { return c.parentId === t.id && c.status !== 'huy'; }); }
+  function kidsOf(t) {
+    var l = tasks();
+    if (mKids.list !== l || mKids.n !== l.length || mKids.v !== drawNo) {
+      mKids = { list: l, n: l.length, v: drawNo, at: {} };
+      l.forEach(function (c) { if (c.parentId) (mKids.at[c.parentId] = mKids.at[c.parentId] || []).push(c.id); });
+    }
+    return (mKids.at[t.id] || []).map(task).filter(function (c) { return c && c.status !== 'huy'; });
+  }
   function dueInfo(t) {
     if (t.status === 'xong') return { txt: 'Đã xong ' + ddmm(t.doneDate), cls: 'c-ok' };
     if (t.status === 'huy') return { txt: 'Đã hủy', cls: 'c-mut' };
@@ -678,11 +709,11 @@
     bindHeader(root);
     drawTaskBody();
     var qi = root.querySelector('#q');
-    qi.oninput = function () { S.q = qi.value; drawTaskBody(); };
+    var qt; qi.oninput = function () { S.q = qi.value; S.showN = PAGE; clearTimeout(qt); qt = setTimeout(drawTaskBody, 180); };
     root.querySelector('#fbtn').onclick = openFilter;
     root.querySelector('#propose').onclick = function () { if (isLead()) openTaskForm(null); else openTaskForm(null, { propose: true }); };
     root.querySelectorAll('[data-v]').forEach(function (b) { b.onclick = function () { S.taskView = b.getAttribute('data-v'); LS.set('pdt_taskview', S.taskView); render(); }; });
-    root.querySelectorAll('[data-chip]').forEach(function (b) { b.onclick = function () { S.taskChip = b.getAttribute('data-chip'); render(); }; });
+    root.querySelectorAll('[data-chip]').forEach(function (b) { b.onclick = function () { S.taskChip = b.getAttribute('data-chip'); S.showN = PAGE; render(); }; });
     var cf = root.querySelector('#clearf'); if (cf) cf.onclick = function () { S.filter = {}; render(); };
   }
   function filterText() {
@@ -693,6 +724,7 @@
     if (f.category) a.push(f.category);
     return esc(a.join(', '));
   }
+  var PAGE = 50; /* mỗi đợt hiện 50 việc, bấm Xem thêm để hiện tiếp */
   function drawTaskBody() {
     var el = document.getElementById('tbody'); if (!el) return;
     if (S.taskView === 'gantt') { el.innerHTML = ganttHtml(); bindGantt(el); return; }
@@ -700,8 +732,11 @@
       var da = a.status === 'xong' ? 1 : 0, db = b.status === 'xong' ? 1 : 0;
       return da - db || (da ? (a.doneDate < b.doneDate ? 1 : -1) : (a.dueDate < b.dueDate ? -1 : a.dueDate > b.dueDate ? 1 : 0));
     });
+    var unr = unreadTaskIds();
     el.innerHTML = '<div class="muted small" style="margin:0 4px 8px">' + list.length + ' công việc</div><div class="card list">' +
-      (list.length ? list.map(function (t) { return taskRow(t, unreadTaskIds()); }).join('') : '<div class="empty">Không có công việc phù hợp.</div>') + '</div>';
+      (list.length ? list.slice(0, S.showN || PAGE).map(function (t) { return taskRow(t, unr); }).join('') : '<div class="empty">Không có công việc phù hợp.</div>') + '</div>' +
+      (list.length > (S.showN || PAGE) ? '<div style="text-align:center;margin:14px 0"><button class="btn" id="morerows">Xem thêm ' + Math.min(PAGE, list.length - (S.showN || PAGE)) + ' việc (còn ' + (list.length - (S.showN || PAGE)) + ')</button></div>' : '');
+    var mr = el.querySelector('#morerows'); if (mr) mr.onclick = function () { S.showN = (S.showN || PAGE) + PAGE; drawTaskBody(); };
     bindRows(el);
   }
   function ganttHtml() {
@@ -810,6 +845,7 @@
     if (canMan && t.status !== 'huy' && t.status !== 'xong' && t.status !== 'de_xuat') btns.push('<button class="btn" data-edit>' + ic('edit') + 'Sửa</button>');
     if (canMan && t.status !== 'huy' && t.status !== 'xong' && t.status !== 'de_xuat') btns.push('<button class="btn dan" data-op="cancel">Hủy việc</button>');
     if (canMan && t.status === 'huy') btns.push('<button class="btn" data-op="restore">Khôi phục</button>');
+    if (isLead()) btns.push('<button class="btn dan" data-del>' + ic('trash') + 'Xóa công việc</button>');
     var collab = (t.collaborators || []).map(function (id) { var x = user(id); return x ? esc(x.name) : ''; }).filter(Boolean).join(', ');
     var pl = planItemLabel(t.planItem);
     var dxNote = t.status === 'de_xuat' ? '<div class="al b" style="margin:0 0 10px">' + ic('inbox') + '<div><b>Đề xuất đang chờ duyệt</b><span style="display:block;-webkit-line-clamp:unset">' +
@@ -959,6 +995,20 @@
       };
     });
     var ed = ov.querySelector('[data-edit]'); if (ed) ed.onclick = function () { openTaskForm(task(t.id), { after: reload }); };
+    var dl = ov.querySelector('[data-del]'); if (dl) dl.onclick = function () {
+      var kids = kidsOf(t);
+      confirmBox('Xóa công việc', 'Xóa hẳn "' + t.code + ' – ' + t.title + '"' + (kids.length ? ' và ' + kids.length + ' phần việc của nó' : '') +
+        ' khỏi app? Lịch sử, trao đổi, thông báo của việc cũng bị xóa và không khôi phục được. Tệp minh chứng trên Google Drive vẫn giữ nguyên. ' +
+        'Nếu chỉ muốn dừng việc mà giữ lại dấu vết, hãy dùng Hủy việc.', 'Xóa hẳn').then(function (ok) {
+        if (!ok) return;
+        var ids = [t.id].concat(kids.map(function (c) { return c.id; }));
+        closeModal();
+        act('deleteTask', { id: t.id }, 'Đã xóa công việc', function (d) {
+          var old = d.tasks.slice(); d.tasks = d.tasks.filter(function (x) { return ids.indexOf(x.id) < 0; });
+          return function () { d.tasks = old; };
+        });
+      });
+    };
     var sp = ov.querySelector('[data-split]'); if (sp) sp.onclick = function () {
       var sug = addDays(t.dueDate, -2); if (sug < today()) sug = t.dueDate < today() ? today() : t.dueDate;
       openTaskForm(null, { parentId: t.id, team: t.team, dueDate: sug, after: reload });
@@ -1345,6 +1395,7 @@
       '<div class="seg" style="margin-bottom:14px"><button data-mt="tasks" class="' + (S.meTab === 'tasks' ? 'on' : '') + '">Công việc</button><button data-mt="notes" class="' + (S.meTab === 'notes' ? 'on' : '') + '">Ghi chú nhắc việc</button></div>';
     if (S.meTab === 'tasks') {
       var mine = tasks().filter(function (t) { return t.assigneeId === m.id || (t.collaborators || []).indexOf(m.id) >= 0 || (t.status === 'de_xuat' && t.creatorId === m.id); });
+      var unrMe = unreadTaskIds();
       var chips = [['open', 'Đang mở'], ['de_xuat', 'Đề xuất'], ['cho_duyet', 'Chờ duyệt'], ['xong', 'Hoàn thành'], ['all', 'Tất cả']];
       var list = mine.filter(function (t) {
         if (S.myChip === 'open') return ['chua', 'dang', 'de_xuat'].indexOf(t.status) >= 0;
@@ -1355,7 +1406,7 @@
       html += '<div class="card pad" style="display:flex;gap:16px;align-items:center;margin-bottom:12px">' + av(m, true) +
         '<div style="flex:1"><b>' + esc(m.name) + '</b><div class="small muted">Tháng ' + ym[1] + ': ' + ev.xong + '/' + ev.giao + ' việc xong · ' + ev.qua + ' quá hạn' + (ev.ph ? ' · ' + ev.ph + ' phối hợp' : '') + '</div></div>' + scoreBadge(ev.score) + '</div>' +
         '<div class="chips">' + chips.map(function (c) { return '<button class="chip' + (S.myChip === c[0] ? ' on' : '') + '" data-mc="' + c[0] + '">' + c[1] + '</button>'; }).join('') + '</div>' +
-        '<div class="card list mt">' + (list.length ? list.map(function (t) { return taskRow(t, unreadTaskIds()); }).join('') : '<div class="empty">Không có công việc.</div>') + '</div>';
+        '<div class="card list mt">' + (list.length ? list.map(function (t) { return taskRow(t, unrMe); }).join('') : '<div class="empty">Không có công việc.</div>') + '</div>';
     } else {
       var chips2 = [['all', 'Tất cả'], ['sinh_nhat', 'Sinh nhật'], ['ky_niem', 'Kỷ niệm'], ['nhac_viec', 'Nhắc việc']];
       var notes = (D().notes || []).filter(function (n) { return S.noteChip === 'all' || n.kind === S.noteChip; })
@@ -1420,6 +1471,7 @@
       case 'install': return renderInstall();
       case 'review': return renderReview();
       case 'person': return renderPerson();
+      case 'zalo': return renderZalo();
     }
     var m = me(), lead = isLead();
     var pending = tasks().filter(function (t) { return (t.status === 'cho_duyet' || t.status === 'de_xuat') && canAp(m, t); }).length;
@@ -1433,6 +1485,7 @@
       row('review', 'users', 'Việc tôi phụ trách', '<span class="bluepill">' + myOpen + ' đang mở' + (pending ? ' · ' + pending + ' chờ duyệt' : '') + '</span>') +
       row('eval', 'chart', 'Đánh giá kết quả') +
       (lead ? row('staff', 'users', 'Nhân sự', users().filter(function (u) { return u.pending; }).length ? '<span class="bluepill">' + users().filter(function (u) { return u.pending; }).length + ' chờ duyệt</span>' : '') + row('settings', 'gear', 'Cài đặt danh mục &amp; đánh giá') : row('staff', 'users', 'Nhân sự của Phòng')) +
+      row('zalo', 'bell', 'Nhắc việc qua Zalo') +
       row('install', 'download', 'Cài đặt ứng dụng lên thiết bị') +
       '<div class="row" data-k="reload">' + ic('refresh', 'ic') + '<div class="body">Làm mới dữ liệu</div></div></div>' +
       '<div class="card list menu mt">' +
@@ -1449,7 +1502,7 @@
     root.querySelectorAll('[data-k]').forEach(function (el) {
       el.onclick = function () {
         var k = el.getAttribute('data-k');
-        if (['notifs', 'eval', 'staff', 'settings', 'install', 'review'].indexOf(k) >= 0) return go('more', k);
+        if (['notifs', 'eval', 'staff', 'settings', 'install', 'review', 'zalo'].indexOf(k) >= 0) return go('more', k);
         if (k === 'reload') return load(false);
         if (k === 'push') {
           if (notifOn && (LS.get('pdt_fcm', null) || !FCM_ON)) return toast('Thông báo đang bật trên thiết bị này');
@@ -1680,6 +1733,34 @@
       { name: 'Tổng hợp theo cán bộ', rows: s1, widths: [5, 26, 34, 10, 10, 9, 9, 9, 12, 9, 7], merge: [{ s: { r: 0, c: 0 }, e: { r: 0, c: 10 } }] },
       { name: 'Danh sách công việc', rows: s2, widths: [5, 10, 42, 40, 30, 22, 26, 22, 11, 11, 11, 14, 8, 6, 40], merge: [{ s: { r: 0, c: 0 }, e: { r: 0, c: 14 } }] }
     ], 'Tong hop cong viec - ' + r[2]).then(function () { toast('Đã xuất ' + ppl.length + ' cán bộ, ' + list.length + ' công việc'); });
+  }
+  /* ================= Nhắc việc qua Zalo ================= */
+  function renderZalo() {
+    var head = header('Nhắc việc qua Zalo', { back: true, noRefresh: true }), root = app.querySelector('.main');
+    root.innerHTML = head + '<div id="zb"><div class="empty"><span class="spin"></span></div></div>'; bindHeader(root);
+    api('zaloInfo').then(function (z) {
+      var el = document.getElementById('zb'); if (!el) return;
+      if (!z.on) { el.innerHTML = '<div class="card pad">' + (isLead() ? 'Chưa kết nối bot Zalo. Cách làm có trong README, mục <b>Nhắc việc qua Zalo</b>.' : 'Phòng chưa kết nối bot Zalo.') + '</div>'; return; }
+      var st = sett(), bot = esc(z.bot || 'bot của Phòng');
+      var code = function (c) { return '<div style="font-size:30px;font-weight:800;letter-spacing:6px;color:var(--primary);margin:8px 0">' + esc(c) + '</div>'; };
+      var h = '<div class="card pad"><b>Nhắc riêng cho tôi</b>' + (z.linked
+        ? '<p class="muted">Đã ghép nối. Bot nhắn khi anh/chị có việc mới, việc sắp đến hạn, quá hạn, chờ duyệt, bị trả lại. Nhắn <b>việc</b> cho bot để xem các việc đang mở.</p><button class="btn" id="zoff">Ngừng nhận qua Zalo</button>'
+        : '<p class="muted">Mở Zalo, tìm <b>' + bot + '</b>, nhắn cho bot mã 6 số dưới đây. Mã dùng trong hôm nay, chỉ dành cho tài khoản của anh/chị.</p>' + code(z.code) + '<button class="btn" id="zre">Tôi đã nhắn, kiểm tra lại</button>') + '</div>';
+      if (isLead()) {
+        h += '<div class="card pad mt"><b>Nhóm Zalo của Phòng</b>' + (z.group ? '<p class="muted">Đã ghép nhóm.</p>' : '') +
+          '<p class="muted">' + (z.group ? 'Muốn chuyển sang nhóm khác: thêm bot vào nhóm đó' : 'Thêm <b>' + bot + '</b> vào nhóm Zalo của Phòng') + ', rồi trong nhóm gọi tên bot (gõ @) và nhắn mã:</p>' + code(z.groupCode) +
+          '<label style="display:block;margin:10px 0"><input type="checkbox" id="zs"' + (st.zaloSang !== false ? ' checked' : '') + '> Mỗi sáng gửi vào nhóm danh sách việc quá hạn, sắp đến hạn của từng cán bộ</label>' +
+          '<label style="display:block;margin:10px 0"><input type="checkbox" id="zg"' + (st.zaloGiao !== false ? ' checked' : '') + '> Báo vào nhóm khi có việc mới giao</label>' +
+          '<div class="btns">' + (z.group ? '<button class="btn pri" id="zt">Gửi thử vào nhóm</button>' : '') + (z.linked ? '<button class="btn" id="zre">Kiểm tra lại</button>' : '') + '</div>' +
+          '<p class="small muted mt">Tháng này đã gửi ' + (z.dem || 0) + ' tin. ' + (z.linkedCount || 0) + ' cán bộ đã ghép nối riêng. Việc riêng của lãnh đạo Phòng không gửi vào nhóm.' + (z.loi ? '<br><span class="c-red">Lỗi gần nhất: ' + esc(z.loi) + '</span>' : '') + '</p></div>';
+      }
+      el.innerHTML = h;
+      var on = function (id, f) { var b = document.getElementById(id); if (b) b.onclick = f; };
+      on('zre', renderZalo);
+      on('zoff', function () { api('zaloUnlink').then(function () { toast('Đã ngừng nhắc qua Zalo'); renderZalo(); }).catch(function (e) { toast(e.message); }); });
+      on('zt', function () { toast('Đang gửi…'); api('zaloTest').then(function (r) { toast('Đã gửi ' + r.sent + ' tin vào nhóm'); }).catch(function (e) { toast(e.message); }); });
+      ['zs', 'zg'].forEach(function (id) { var b = document.getElementById(id); if (b) b.onchange = function () { var s = {}; s[id === 'zs' ? 'zaloSang' : 'zaloGiao'] = b.checked; api('saveSettings', { settings: s }).then(function (r) { D().settings = r.settings; toast('Đã lưu'); }).catch(function (e) { b.checked = !b.checked; toast(e.message); }); }; });
+    }).catch(function (e) { var el = document.getElementById('zb'); if (el) el.innerHTML = '<div class="card pad">' + esc(e.message) + '</div>'; });
   }
   /* ================= Màn hình riêng của một cán bộ ================= */
   function renderPerson() {
@@ -1953,6 +2034,7 @@
     };
   }
   function render() {
+    drawNo++;
     var ae = document.activeElement, keep = ae && ae.id && app.contains(ae) ? { id: ae.id, s: ae.selectionStart, e: ae.selectionEnd } : null;
     renderInner();
     if (keep) { var el = document.getElementById(keep.id); if (el) { el.focus(); try { el.setSelectionRange(keep.s, keep.e); } catch (x) { } } }

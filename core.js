@@ -6,12 +6,12 @@
  */
 var PDT = (function () {
   'use strict';
-  var VERSION = '1.19.0';
+  var VERSION = '1.21.0';
 
   /* ---------- Cấu trúc dữ liệu (mỗi bảng = một trang tính) ---------- */
   var SCHEMA = {
     Users: {
-      fields: ['id', 'username', 'passHash', 'salt', 'name', 'role', 'team', 'title', 'birthday', 'phone', 'email', 'active', 'mustChange', 'sort', 'createdAt', 'badge', 'pending'],
+      fields: ['id', 'username', 'passHash', 'salt', 'name', 'role', 'team', 'title', 'birthday', 'phone', 'email', 'active', 'mustChange', 'sort', 'createdAt', 'badge', 'pending', 'zaloId'],
       num: ['sort'], bool: ['active', 'mustChange', 'pending'], json: []
     },
     Tasks: {
@@ -50,7 +50,9 @@ var PDT = (function () {
     truMoiNgayTre: 2,   // điểm trừ cho mỗi ngày nộp trễ hạn
     truToiDa: 30,       // trừ tối đa cho một việc trễ
     truQuaHan: 5,       // điểm trừ cho mỗi việc đang quá hạn trong kỳ đánh giá
-    matKhauMacDinh: '1111'
+    matKhauMacDinh: '1111',
+    zaloSang: true,     // gửi bản nhắc việc buổi sáng vào nhóm Zalo
+    zaloGiao: true      // báo việc mới giao vào nhóm Zalo
   };
   var DOMAIN = 'uneti.edu.vn';
   /* Chuẩn hóa email đăng nhập: chữ thường; gõ thiếu đuôi thì tự thêm @uneti.edu.vn */
@@ -216,7 +218,18 @@ var PDT = (function () {
   }
 
   /* ---------- Bộ xử lý yêu cầu ---------- */
-  function createCore(store, env) {
+  function createCore(rawStore, env) {
+    /* Nhớ bảng nhân sự trong một yêu cầu: tra tên cán bộ không phải chép lại cả bảng mỗi lần */
+    var uMemo = null;
+    var store = {
+      all: function (t) { return rawStore.all(t); },
+      put: function (t, o) { if (t === 'Users') uMemo = null; return rawStore.put(t, o); },
+      del: function (t, id) { if (t === 'Users') uMemo = null; return rawStore.del(t, id); }
+    };
+    /* Thêm dòng mới không cần đọc cả bảng (lịch sử, thông báo) */
+    store.add = function (t, o) { return rawStore.add ? rawStore.add(t, o) : store.put(t, o); };
+    if (rawStore.delMany) store.delMany = function (t, ids) { if (t === 'Users') uMemo = null; return rawStore.delMany(t, ids); };
+    if (rawStore.flush) store.flush = function () { return rawStore.flush(); };
     function err(m) { var e = new Error(m); e.userError = true; throw e; }
     function settings() {
       var o = clone(DEFAULT_SETTINGS);
@@ -230,15 +243,15 @@ var PDT = (function () {
       if (!s) { s = sha256(env.uuid() + env.uuid() + env.nowIso()); setSetting('secret', s); }
       return s;
     }
-    function users() { return store.all('Users'); }
+    function users() { return uMemo || (uMemo = store.all('Users')); }
     function userById(id) { return users().filter(function (u) { return u.id === id; })[0]; }
     function pubUser(u, me) {
       var o = { id: u.id, name: u.name, role: u.role, team: u.team, title: u.title, badge: u.badge, birthday: u.birthday, active: u.active, sort: u.sort };
-      if (isLead(me) || (me && me.id === u.id)) { o.username = u.username; o.phone = u.phone; o.email = u.email; o.pending = !!u.pending; o.createdAt = u.createdAt; }
+      if (isLead(me) || (me && me.id === u.id)) { o.username = u.username; o.phone = u.phone; o.email = u.email; o.pending = !!u.pending; o.createdAt = u.createdAt; o.zalo = !!u.zaloId; }
       return o;
     }
     function task(id) { var t = store.all('Tasks').filter(function (x) { return x.id === id; })[0]; if (!t) err('Không tìm thấy công việc.'); return t; }
-    function log(taskId, userId, kind, text, meta) { store.put('Logs', { id: env.uuid(), taskId: taskId, userId: userId, kind: kind, text: text, at: env.nowIso(), meta: meta || null }); }
+    function log(taskId, userId, kind, text, meta) { store.add('Logs', { id: env.uuid(), taskId: taskId, userId: userId, kind: kind, text: text, at: env.nowIso(), meta: meta || null }); }
     /* Một dòng của bảng Luồng xử lý: thao tác và người nhận theo vai */
     function flow(op, to) { var o = {}; Object.keys(to || {}).forEach(function (k) { var v = (to[k] || []).filter(Boolean); if (v.length) o[k] = v; }); return { op: op, to: o }; }
     function validIds(a) { var out = []; (a || []).forEach(function (id) { var u = userById(id); if (u && u.active && out.indexOf(id) < 0) out.push(id); }); return out; }
@@ -248,13 +261,15 @@ var PDT = (function () {
       var seen = {};
       ids.forEach(function (id) {
         if (!id || id === exceptId || seen[id]) return; seen[id] = 1;
-        store.put('Notifs', { id: env.uuid(), userId: id, text: text, taskId: taskId || '', read: false, at: env.nowIso(), kind: kind || '' });
+        store.add('Notifs', { id: env.uuid(), userId: id, text: text, taskId: taskId || '', read: false, at: env.nowIso(), kind: kind || '' });
         pushQueue.push({ userId: id, text: text, taskId: taskId || '', kind: kind || '' });
       });
     }
     /* Gửi thông báo đẩy (Firebase) tới điện thoại, máy tính đã đăng ký của người nhận */
-    var pushQueue = [];
+    var pushQueue = [], A_zalo = {};
     function flushPush() {
+      /* Máy chủ thật: chỉ xếp hàng, gửi ở lượt gọi sau để người dùng không phải chờ */
+      if (pushQueue.length && env.queue) { var q0 = pushQueue; pushQueue = []; env.queue(q0); return q0.length; }
       if (!pushQueue.length || !env.push) return 0;
       var devs = store.all('Devices'), msgs = [];
       pushQueue.forEach(function (q) {
@@ -268,6 +283,143 @@ var PDT = (function () {
       devs.forEach(function (d) { if (bad.indexOf(d.token) >= 0) store.del('Devices', d.id); });
       return msgs.length - bad.length;
     }
+    /* ---------- Gửi tin đã xếp hàng: Firebase và Zalo ---------- */
+    function deliver(items) {
+      uMemo = null;
+      var out = { bad: [], fcm: 0, zalo: 0 };
+      if (env.push) {
+        var devs = store.all('Devices'), msgs = [];
+        items.forEach(function (q) {
+          devs.forEach(function (d) { if (d.userId === q.userId) msgs.push({ token: d.token, title: KIND_TITLE[q.kind] || 'Công việc Phòng Đào tạo', body: q.text, taskId: q.taskId }); });
+        });
+        if (msgs.length) { try { out.bad = env.push(msgs) || []; out.fcm = msgs.length - out.bad.length; } catch (e) { out.loi = String(e && e.message || e); } }
+      }
+      if (env.zalo) {
+        /* Vào nhóm: chỉ việc mới giao, mỗi việc một tin; không đưa việc riêng của lãnh đạo Phòng */
+        var grp = env.zalo.group();
+        if (grp && settings().zaloGiao !== false) {
+          var by = {}, order = [], tasks = null;
+          items.forEach(function (q) {
+            if (q.kind !== 'giao_viec' || !q.taskId) return;
+            tasks = tasks || store.all('Tasks');
+            var t = tasks.filter(function (x) { return x.id === q.taskId; })[0];
+            if (!t || isLead(userById(t.assigneeId))) return;
+            var k = q.taskId + '|' + q.text; if (!by[k]) { by[k] = { text: q.text, code: t.code, who: [] }; order.push(k); }
+            var u = userById(q.userId); if (u) by[k].who.push(u.name);
+          });
+          if (order.length) {
+            var body = '📌 VIỆC MỚI\n' + order.map(function (k) { return '• ' + by[k].text + ' [' + by[k].code + ']\n   Người nhận: ' + by[k].who.join(', '); }).join('\n');
+            zaloParts(body).forEach(function (p) { if (env.zalo.send(grp, p)) out.zalo++; });
+          }
+        }
+        /* Riêng từng người: gộp mọi tin của một lượt thành một tin nhắn */
+        var RIENG = { giao_viec: 1, de_xuat: 1, sap_han: 1, qua_han: 1, cho_duyet: 1, duyet: 1, tra_lai: 1, doi_han: 1, huy: 1 }, per = {};
+        items.forEach(function (q) { if (RIENG[q.kind]) (per[q.userId] = per[q.userId] || []).push(q); });
+        Object.keys(per).forEach(function (id) {
+          var u = userById(id); if (!u || !u.active || !u.zaloId) return;
+          var b2 = '🔔 Công việc Phòng Đào tạo\n' + per[id].map(function (q) { return '• ' + q.text; }).join('\n');
+          zaloParts(b2).forEach(function (p) { if (env.zalo.send(u.zaloId, p)) out.zalo++; });
+        });
+      }
+      return out;
+    }
+    function dropDevices(tokens) {
+      store.all('Devices').forEach(function (d) { if (tokens.indexOf(d.token) >= 0) store.del('Devices', d.id); });
+      if (store.flush) store.flush();
+    }
+    /* Zalo giới hạn 2.000 ký tự một tin: cắt theo dòng */
+    function zaloParts(text) {
+      var out = [], cur = '';
+      String(text).split('\n').forEach(function (l) {
+        l = l.slice(0, 1800);
+        if (cur && cur.length + l.length + 1 > 1800) { out.push(cur); cur = ''; }
+        cur = cur ? cur + '\n' + l : l;
+      });
+      if (cur) out.push(cur);
+      return out;
+    }
+    function dm(iso_) { var p = String(iso_).split('-'); return p[2] + '/' + p[1]; }
+    /* Việc đang mở của một người, xếp theo hạn; soNgay: chỉ lấy việc quá hạn và đến hạn trong số ngày này */
+    function openOf(tasks, uid, today, soNgay) {
+      return tasks.filter(function (t) { return t.assigneeId === uid && (t.status === 'chua' || t.status === 'dang') && t.dueDate; })
+        .map(function (t) { return { t: t, d: dayDiff(today, t.innerDue || t.dueDate) }; })
+        .filter(function (x) { return soNgay == null || x.d <= soNgay; })
+        .sort(function (a, b) { return a.d - b.d; });
+    }
+    function dueLine(x) {
+      var due = x.t.innerDue || x.t.dueDate;
+      return (x.d < 0 ? '🔴 Quá hạn ' + (-x.d) + ' ngày' : x.d === 0 ? '🟠 Hạn hôm nay' : x.d === 1 ? '🟡 Hạn ngày mai' : '🟢 Còn ' + x.d + ' ngày') + ' (' + dm(due) + '): ' + x.t.title + ' [' + x.t.code + ']';
+    }
+    /* Bản nhắc việc của cả Phòng cho nhóm Zalo: theo từng cán bộ; bỏ việc riêng của lãnh đạo Phòng */
+    function groupDigest() {
+      uMemo = null;
+      var today = env.today(), tasks = store.all('Tasks'), blocks = [], q = 0, h = 0, s = 0, i = 0;
+      users().filter(function (u) { return u.active && !isLead(u); }).sort(function (a, b) { return (a.sort || 99) - (b.sort || 99); }).forEach(function (u) {
+        var l = openOf(tasks, u.id, today, 3); if (!l.length) return;
+        l.forEach(function (x) { if (x.d < 0) q++; else if (x.d === 0) h++; else s++; });
+        i++;
+        blocks.push('\n' + i + '. ' + u.name + '\n' + l.slice(0, 8).map(function (x) { return '   ' + dueLine(x); }).join('\n') + (l.length > 8 ? '\n   … và ' + (l.length - 8) + ' việc khác' : ''));
+      });
+      var head = '🔔 NHẮC VIỆC NGÀY ' + today.split('-').reverse().join('/') + '\n';
+      if (!blocks.length) return [head + 'Không có việc quá hạn hoặc đến hạn trong 3 ngày tới.'];
+      return zaloParts(head + 'Quá hạn: ' + q + ' · Hôm nay: ' + h + ' · Trong 3 ngày tới: ' + s + blocks.join('\n'));
+    }
+    function myDigest(u) {
+      var l = openOf(store.all('Tasks'), u.id, env.today(), null);
+      if (!l.length) return u.name + ' không có việc nào đang mở.';
+      return 'Việc đang mở của ' + u.name + ' (' + l.length + '):\n' + l.slice(0, 15).map(dueLine).join('\n') + (l.length > 15 ? '\n… và ' + (l.length - 15) + ' việc khác, xem trong app.' : '');
+    }
+    /* Mã ghép nối 6 số, đổi mỗi ngày; không lưu ở đâu */
+    function zaloCode(id, day) {
+      var n = parseInt(sha256(secret() + '|zalo|' + id + '|' + day).slice(0, 12), 16) % 1000000;
+      return ('000000' + n).slice(-6);
+    }
+    var ZALO_HELP = 'Anh/chị nhắn cho bot:\n• việc: xem các việc đang mở của mình\n• ngắt: ngừng nhận nhắc việc qua Zalo';
+    /* Xử lý một tin nhắn gửi tới bot; trả về nội dung trả lời hoặc null */
+    function zaloMessage(m) {
+      uMemo = null;
+      if (!env.zalo || !m || !m.chat) return null;
+      var raw = String(m.text || ''), low = ' ' + normTitle(raw) + ' ', today = env.today();
+      var codes = raw.match(/(?:^|\D)(\d{6})(?!\d)/g) || [], c = codes.length ? codes[0].replace(/\D/g, '') : '';
+      if (m.group) {
+        if (c && c === zaloCode('NHOM', today)) { env.zalo.setGroup(m.chat); return 'Đã ghép nhóm với app Công việc Phòng Đào tạo. Mỗi sáng bot nhắc việc của từng cán bộ tại đây.\nMuốn xem ngay: gọi tên bot và nhắn "việc".'; }
+        if (m.chat !== env.zalo.group()) return null;
+        if (/ (viec|nhac|han) /.test(low)) return groupDigest();
+        return 'Gọi tên bot và nhắn "việc" để xem việc quá hạn, sắp đến hạn của từng cán bộ.';
+      }
+      var mine = users().filter(function (u) { return u.zaloId === m.chat && u.active; })[0];
+      if (c) {
+        var k = 'zl_' + sha256(m.chat).slice(0, 16), tries = Number(env.cache && env.cache.get(k) || 0);
+        if (tries >= 10) return 'Nhập sai quá nhiều lần. Thử lại sau 1 giờ.';
+        var hit = users().filter(function (u) { return u.active && zaloCode(u.id, today) === c; })[0];
+        if (!hit) { if (env.cache) env.cache.put(k, String(tries + 1), 3600); return 'Mã không đúng hoặc đã hết hạn. Mở app, vào Thêm › Nhắc việc qua Zalo để lấy mã hôm nay.'; }
+        users().slice().forEach(function (u) { if (u.zaloId === m.chat && u.id !== hit.id) { u.zaloId = ''; store.put('Users', u); } });
+        hit.zaloId = m.chat; store.put('Users', hit); if (store.flush) store.flush();
+        return 'Đã ghép nối với tài khoản ' + hit.name + '. Từ giờ bot nhắc việc cho anh/chị qua Zalo.\n\n' + ZALO_HELP;
+      }
+      if (!mine) return 'Bot nhắc việc Phòng Đào tạo. Để nhận nhắc việc, mở app Công việc, vào Thêm › Nhắc việc qua Zalo và nhắn mã 6 số ở đó cho bot.';
+      if (/ (ngat|huy|dung) /.test(low)) { mine.zaloId = ''; store.put('Users', mine); if (store.flush) store.flush(); return 'Đã ngắt. Anh/chị không nhận nhắc việc qua Zalo nữa.'; }
+      if (/ (viec|nhac|han) /.test(low)) return myDigest(mine);
+      return ZALO_HELP;
+    }
+    A_zalo = {
+      zaloInfo: function (d, me) {
+        var z = env.zalo, o = { on: !!z, linked: !!me.zaloId };
+        if (!z) return o;
+        var i = z.info(); o.bot = i.bot; o.group = !!z.group();
+        if (!o.linked) o.code = zaloCode(me.id, env.today());
+        if (isLead(me)) { o.groupCode = zaloCode('NHOM', env.today()); o.dem = i.dem; o.loi = i.loi; o.linkedCount = users().filter(function (u) { return u.active && u.zaloId; }).length; }
+        return o;
+      },
+      zaloUnlink: function (d, me) { me.zaloId = ''; store.put('Users', me); return {}; },
+      zaloTest: function (d, me) {
+        if (!isLead(me)) err('Chỉ lãnh đạo Phòng gửi thử vào nhóm.');
+        if (!env.zalo || !env.zalo.group()) err('Chưa ghép nhóm Zalo.');
+        var ps = groupDigest(), okc = 0; ps.forEach(function (p) { if (env.zalo.send(env.zalo.group(), p)) okc++; });
+        if (!okc) err('Zalo không nhận tin: ' + (env.zalo.info().loi || 'không rõ lý do'));
+        return { sent: okc };
+      }
+    };
     function leadsOf(team) {
       return users().filter(function (u) { return u.active && (isLead(u) || (isTeamLead(u) && u.team === team)); }).map(function (u) { return u.id; });
     }
@@ -737,6 +889,23 @@ var PDT = (function () {
       store.put('Notes', o);
       return { note: o };
     };
+    /* Lãnh đạo Phòng xóa hẳn công việc giao thử, giao trùng: xóa cả phần việc, lịch sử, trao đổi, thông báo.
+       Tệp trên Google Drive giữ nguyên. */
+    A.deleteTask = function (d, me) {
+      if (!isLead(me)) err('Chỉ lãnh đạo Phòng xóa được công việc.');
+      var t = task(d.id);
+      var ids = [t.id].concat(store.all('Tasks').filter(function (o) { return o.parentId === t.id; }).map(function (o) { return o.id; }));
+      function delAll(table, pick) {
+        var rm = store.all(table).filter(pick).map(function (o) { return o.id; });
+        if (store.delMany) store.delMany(table, rm); else rm.forEach(function (id) { store.del(table, id); });
+        return rm.length;
+      }
+      delAll('Logs', function (o) { return ids.indexOf(o.taskId) >= 0; });
+      delAll('Notifs', function (o) { return ids.indexOf(o.taskId) >= 0; });
+      delAll('Tasks', function (o) { return ids.indexOf(o.id) >= 0; });
+      if (t.parentId) { var p = store.all('Tasks').filter(function (o) { return o.id === t.parentId; })[0]; if (p) log(p.id, me.id, 'status', 'Xóa phần việc: ' + t.title, flow('Xóa phần việc: ' + t.title, {})); }
+      return { deleted: ids };
+    };
     A.deleteNote = function (d, me) {
       var n = store.all('Notes').filter(function (x) { return x.id === d.id && x.userId === me.id; })[0];
       if (!n) err('Không tìm thấy ghi chú.');
@@ -824,7 +993,7 @@ var PDT = (function () {
         if (lg.length > 45000) err('Ảnh logo quá lớn, hãy chọn ảnh khác.');
         setSetting('logo', lg);
       }
-      ['tenPhong', 'categories', 'truMoiNgayTre', 'truToiDa', 'truQuaHan', 'matKhauMacDinh'].forEach(function (k) {
+      ['tenPhong', 'categories', 'truMoiNgayTre', 'truToiDa', 'truQuaHan', 'matKhauMacDinh', 'zaloSang', 'zaloGiao'].forEach(function (k) {
         if (s[k] != null) setSetting(k, s[k]);
       });
       return { settings: settings() };
@@ -892,6 +1061,7 @@ var PDT = (function () {
 
     /* Nhắc hạn hằng ngày: sắp đến hạn (còn 2, 1, 0 ngày), quá hạn (ngày đầu và mỗi 3 ngày), chờ duyệt lâu */
     function remind(today) {
+      uMemo = null;
       today = today || env.today();
       if (getSetting('nhacCuoi') === today) return { skipped: true, count: 0 };
       var n = 0;
@@ -924,9 +1094,11 @@ var PDT = (function () {
       return { skipped: false, count: n };
     }
 
+    Object.keys(A_zalo).forEach(function (k) { A[k] = A_zalo[k]; });
     var PUBLIC = { login: 1, register: 1 };
     function handle(req) {
       try {
+        uMemo = null;
         var fn = A[req && req.action];
         if (!fn) err('Thao tác không hợp lệ.');
         var me = PUBLIC[req.action] ? null : auth(req.token);
@@ -968,7 +1140,7 @@ var PDT = (function () {
       return created;
     }
 
-    return { handle: handle, seed: seed, remind: remind, actions: A };
+    return { handle: handle, seed: seed, remind: remind, actions: A, deliver: deliver, dropDevices: dropDevices, groupDigest: groupDigest, zaloMessage: zaloMessage, settings: settings };
   }
 
   var KIND_TITLE = { giao_viec: 'Việc mới', theo_doi: 'Theo dõi công việc', de_xuat: 'Đề xuất việc', sap_han: 'Sắp đến hạn', qua_han: 'Cảnh báo quá hạn', cho_duyet: 'Chờ duyệt',
