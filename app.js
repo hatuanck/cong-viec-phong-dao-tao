@@ -1744,22 +1744,30 @@
       var st = sett(), bot = esc(z.bot || 'bot của Phòng');
       var code = function (c) { return '<div style="font-size:30px;font-weight:800;letter-spacing:6px;color:var(--primary);margin:8px 0">' + esc(c) + '</div>'; };
       var h = '<div class="card pad"><b>Nhắc riêng cho tôi</b>' + (z.linked
-        ? '<p class="muted">Đã ghép nối. Bot nhắn khi anh/chị có việc mới, việc sắp đến hạn, quá hạn, chờ duyệt, bị trả lại. Nhắn <b>việc</b> cho bot để xem các việc đang mở.</p><button class="btn" id="zoff">Ngừng nhận qua Zalo</button>'
-        : '<p class="muted">Mở Zalo, tìm <b>' + bot + '</b>, nhắn cho bot mã 6 số dưới đây. Mã dùng trong hôm nay, chỉ dành cho tài khoản của anh/chị.</p>' + code(z.code) + '<button class="btn" id="zre">Tôi đã nhắn, kiểm tra lại</button>') + '</div>';
+        ? '<p class="muted">Đã ghép nối. Bot nhắn khi anh/chị có việc mới, chờ duyệt, bị trả lại' + (isLead() ? '. Bot không nhắc hạn việc của lãnh đạo Phòng.' : '; nhắc việc quá hạn, sắp đến hạn vào đầu giờ sáng và cuối giờ chiều.') + ' Nhắn <b>việc</b> cho bot để xem các việc đang mở.</p><button class="btn" id="zoff">Ngừng nhận qua Zalo</button>'
+        : '<p class="muted">Bot chỉ nhắn việc của riêng anh/chị. Làm một lần:</p><p class="muted">1. Mở Zalo, tìm <b>' + bot + '</b> (hoặc bấm vào tên bot trong nhóm, chọn Nhắn tin).<br>2. <b>Nhắn riêng</b> cho bot mã dưới đây. Không nhắn mã này trong nhóm.</p>' + code(z.code) + '<p class="small muted">Mã dùng trong hôm nay, chỉ dành cho tài khoản của anh/chị.</p>' + '<button class="btn" id="zre">Tôi đã nhắn, kiểm tra lại</button>') + '</div>';
       if (isLead()) {
         h += '<div class="card pad mt"><b>Nhóm Zalo của Phòng</b>' + (z.group ? '<p class="muted">Đã ghép nhóm.</p>' : '') +
           '<p class="muted">' + (z.group ? 'Muốn chuyển sang nhóm khác: thêm bot vào nhóm đó' : 'Thêm <b>' + bot + '</b> vào nhóm Zalo của Phòng') + ', rồi trong nhóm gọi tên bot (gõ @) và nhắn mã:</p>' + code(z.groupCode) +
-          '<label style="display:block;margin:10px 0"><input type="checkbox" id="zs"' + (st.zaloSang !== false ? ' checked' : '') + '> Mỗi sáng gửi vào nhóm danh sách việc quá hạn, sắp đến hạn của từng cán bộ</label>' +
+          '<label style="display:block;margin:10px 0"><input type="checkbox" id="zs"' + (st.zaloSang !== false ? ' checked' : '') + '> Nhắc đầu giờ sáng lúc <input type="time" id="zts" value="' + esc(st.zaloGioSang || '07:30') + '" min="05:00" max="11:59" style="width:auto;display:inline-block"></label>' +
+          '<label style="display:block;margin:10px 0"><input type="checkbox" id="zc"' + (st.zaloChieu !== false ? ' checked' : '') + '> Nhắc cuối giờ chiều lúc <input type="time" id="ztc" value="' + esc(st.zaloGioChieu || '16:30') + '" min="12:00" max="21:00" style="width:auto;display:inline-block"></label>' +
+          '<label style="display:block;margin:10px 0"><input type="checkbox" id="zn"' + (st.zaloNghiCuoiTuan !== false ? ' checked' : '') + '> Không nhắc thứ Bảy, Chủ nhật</label>' +
+          '<label style="display:block;margin:10px 0"><input type="checkbox" id="zh"' + (st.zaloNhom !== false ? ' checked' : '') + '> Gửi danh sách việc cả Phòng vào nhóm (bỏ chọn: chỉ nhắc riêng người đã ghép nối)</label>' +
           '<label style="display:block;margin:10px 0"><input type="checkbox" id="zg"' + (st.zaloGiao !== false ? ' checked' : '') + '> Báo vào nhóm khi có việc mới giao</label>' +
           '<div class="btns">' + (z.group ? '<button class="btn pri" id="zt">Gửi thử vào nhóm</button>' : '') + (z.linked ? '<button class="btn" id="zre">Kiểm tra lại</button>' : '') + '</div>' +
-          '<p class="small muted mt">Tháng này đã gửi ' + (z.dem || 0) + ' tin. ' + (z.linkedCount || 0) + ' cán bộ đã ghép nối riêng. Việc riêng của lãnh đạo Phòng không gửi vào nhóm.' + (z.loi ? '<br><span class="c-red">Lỗi gần nhất: ' + esc(z.loi) + '</span>' : '') + '</p></div>';
+          '<p class="small muted mt">Tháng này đã gửi ' + (z.dem || 0) + ' tin. ' + (z.linkedCount || 0) + ' cán bộ đã ghép nối riêng. Bot chỉ nhắc việc của các thành viên, không nhắc việc của Trưởng phòng, Phó Trưởng phòng.' + (z.loi ? '<br><span class="c-red">Lỗi gần nhất: ' + esc(z.loi) + '</span>' : '') + '</p></div>';
       }
       el.innerHTML = h;
       var on = function (id, f) { var b = document.getElementById(id); if (b) b.onclick = f; };
       on('zre', renderZalo);
       on('zoff', function () { api('zaloUnlink').then(function () { toast('Đã ngừng nhắc qua Zalo'); renderZalo(); }).catch(function (e) { toast(e.message); }); });
       on('zt', function () { toast('Đang gửi…'); api('zaloTest').then(function (r) { toast('Đã gửi ' + r.sent + ' tin vào nhóm'); }).catch(function (e) { toast(e.message); }); });
-      ['zs', 'zg'].forEach(function (id) { var b = document.getElementById(id); if (b) b.onchange = function () { var s = {}; s[id === 'zs' ? 'zaloSang' : 'zaloGiao'] = b.checked; api('saveSettings', { settings: s }).then(function (r) { D().settings = r.settings; toast('Đã lưu'); }).catch(function (e) { b.checked = !b.checked; toast(e.message); }); }; });
+      var ZK = { zs: 'zaloSang', zc: 'zaloChieu', zn: 'zaloNghiCuoiTuan', zh: 'zaloNhom', zg: 'zaloGiao' };
+      [['zts', 'zaloGioSang', '07:30'], ['ztc', 'zaloGioChieu', '16:30']].forEach(function (x) {
+        var b = document.getElementById(x[0]); if (!b) return;
+        b.onchange = function () { var s = {}; if (!b.value) return; s[x[1]] = b.value; api('saveSettings', { settings: s }).then(function (r) { D().settings = r.settings; toast('Đã lưu giờ nhắc'); }).catch(function (e) { b.value = sett()[x[1]] || x[2]; toast(e.message); }); };
+      });
+      Object.keys(ZK).forEach(function (id) { var b = document.getElementById(id); if (b) b.onchange = function () { var s = {}; s[ZK[id]] = b.checked; api('saveSettings', { settings: s }).then(function (r) { D().settings = r.settings; toast('Đã lưu'); }).catch(function (e) { b.checked = !b.checked; toast(e.message); }); }; });
     }).catch(function (e) { var el = document.getElementById('zb'); if (el) el.innerHTML = '<div class="card pad">' + esc(e.message) + '</div>'; });
   }
   /* ================= Màn hình riêng của một cán bộ ================= */

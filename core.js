@@ -6,7 +6,7 @@
  */
 var PDT = (function () {
   'use strict';
-  var VERSION = '1.21.0';
+  var VERSION = '1.22.1';
 
   /* ---------- Cấu trúc dữ liệu (mỗi bảng = một trang tính) ---------- */
   var SCHEMA = {
@@ -51,7 +51,12 @@ var PDT = (function () {
     truToiDa: 30,       // trừ tối đa cho một việc trễ
     truQuaHan: 5,       // điểm trừ cho mỗi việc đang quá hạn trong kỳ đánh giá
     matKhauMacDinh: '1111',
-    zaloSang: true,     // gửi bản nhắc việc buổi sáng vào nhóm Zalo
+    zaloSang: true,     // nhắc việc qua Zalo đầu giờ sáng
+    zaloChieu: true,    // nhắc việc qua Zalo cuối giờ chiều
+    zaloGioSang: '07:30',
+    zaloGioChieu: '16:30',
+    zaloNghiCuoiTuan: true, // không nhắc thứ Bảy, Chủ nhật
+    zaloNhom: true,     // hai lượt nhắc có gửi danh sách cả Phòng vào nhóm
     zaloGiao: true      // báo việc mới giao vào nhóm Zalo
   };
   var DOMAIN = 'uneti.edu.vn';
@@ -312,8 +317,8 @@ var PDT = (function () {
             zaloParts(body).forEach(function (p) { if (env.zalo.send(grp, p)) out.zalo++; });
           }
         }
-        /* Riêng từng người: gộp mọi tin của một lượt thành một tin nhắn */
-        var RIENG = { giao_viec: 1, de_xuat: 1, sap_han: 1, qua_han: 1, cho_duyet: 1, duyet: 1, tra_lai: 1, doi_han: 1, huy: 1 }, per = {};
+        /* Riêng từng người: gộp mọi tin của một lượt thành một tin nhắn. Việc sắp hạn, quá hạn nhắc theo giờ ở zaloNhac */
+        var RIENG = { giao_viec: 1, de_xuat: 1, cho_duyet: 1, duyet: 1, tra_lai: 1, doi_han: 1, huy: 1 }, per = {};
         items.forEach(function (q) { if (RIENG[q.kind]) (per[q.userId] = per[q.userId] || []).push(q); });
         Object.keys(per).forEach(function (id) {
           var u = userById(id); if (!u || !u.active || !u.zaloId) return;
@@ -350,19 +355,42 @@ var PDT = (function () {
       var due = x.t.innerDue || x.t.dueDate;
       return (x.d < 0 ? '🔴 Quá hạn ' + (-x.d) + ' ngày' : x.d === 0 ? '🟠 Hạn hôm nay' : x.d === 1 ? '🟡 Hạn ngày mai' : '🟢 Còn ' + x.d + ' ngày') + ' (' + dm(due) + '): ' + x.t.title + ' [' + x.t.code + ']';
     }
-    /* Bản nhắc việc của cả Phòng cho nhóm Zalo: theo từng cán bộ; bỏ việc riêng của lãnh đạo Phòng */
-    function groupDigest() {
+    function thu(day) { return new Date(day + 'T00:00:00Z').getUTCDay(); } // 0: Chủ nhật
+    /* Buổi sáng: quá hạn và 3 ngày tới. Buổi chiều: quá hạn, hôm nay, ngày mai (thứ Sáu tính đến hết thứ Hai) */
+    function soNgayNhac(buoi) { return buoi === 'chieu' && thu(env.today()) !== 5 ? 1 : 3; }
+    function dauTin(buoi) { return (buoi === 'chieu' ? '🔔 NHẮC VIỆC CUỐI NGÀY ' : '🔔 NHẮC VIỆC NGÀY ') + env.today().split('-').reverse().join('/') + '\n'; }
+    /* Bản nhắc việc của cả Phòng cho nhóm Zalo: theo từng cán bộ; không có việc của Trưởng phòng, Phó Trưởng phòng.
+       Buổi chiều không còn việc nào cần nhắc thì trả danh sách rỗng (không gửi tin) */
+    function groupDigest(buoi) {
       uMemo = null;
-      var today = env.today(), tasks = store.all('Tasks'), blocks = [], q = 0, h = 0, s = 0, i = 0;
+      var today = env.today(), tasks = store.all('Tasks'), blocks = [], q = 0, h = 0, s = 0, i = 0, n = soNgayNhac(buoi);
       users().filter(function (u) { return u.active && !isLead(u); }).sort(function (a, b) { return (a.sort || 99) - (b.sort || 99); }).forEach(function (u) {
-        var l = openOf(tasks, u.id, today, 3); if (!l.length) return;
+        var l = openOf(tasks, u.id, today, n); if (!l.length) return;
         l.forEach(function (x) { if (x.d < 0) q++; else if (x.d === 0) h++; else s++; });
         i++;
         blocks.push('\n' + i + '. ' + u.name + '\n' + l.slice(0, 8).map(function (x) { return '   ' + dueLine(x); }).join('\n') + (l.length > 8 ? '\n   … và ' + (l.length - 8) + ' việc khác' : ''));
       });
-      var head = '🔔 NHẮC VIỆC NGÀY ' + today.split('-').reverse().join('/') + '\n';
-      if (!blocks.length) return [head + 'Không có việc quá hạn hoặc đến hạn trong 3 ngày tới.'];
-      return zaloParts(head + 'Quá hạn: ' + q + ' · Hôm nay: ' + h + ' · Trong 3 ngày tới: ' + s + blocks.join('\n'));
+      if (!blocks.length) return buoi === 'chieu' ? [] : [dauTin(buoi) + 'Không có việc quá hạn hoặc đến hạn trong 3 ngày tới.'];
+      return zaloParts(dauTin(buoi) + 'Quá hạn: ' + q + ' · Hôm nay: ' + h + ' · ' + (n === 1 ? 'Ngày mai: ' : 'Trong 3 ngày tới: ') + s + blocks.join('\n'));
+    }
+    /* Đến giờ nhắc nào chưa? now: 'HH:mm'. Trễ quá 60 phút thì bỏ, không nhắc muộn */
+    function zaloDenGio(now) {
+      var st = settings(), d = thu(env.today());
+      if (st.zaloNghiCuoiTuan !== false && (d === 0 || d === 6)) return '';
+      function ph(g) { var p = String(g).split(':'); return +p[0] * 60 + +p[1]; }
+      function dung(bat, g) { var k = ph(now) - ph(g); return bat !== false && k >= 0 && k < 60; }
+      return dung(st.zaloSang, st.zaloGioSang) ? 'sang' : dung(st.zaloChieu, st.zaloGioChieu) ? 'chieu' : '';
+    }
+    /* Nhắc riêng cán bộ đã ghép nối; không nhắc lãnh đạo Phòng */
+    function zaloRieng(buoi) {
+      uMemo = null;
+      var tasks = store.all('Tasks'), today = env.today(), n = soNgayNhac(buoi), out = [];
+      users().forEach(function (u) {
+        if (!u.active || !u.zaloId || isLead(u)) return;
+        var l = openOf(tasks, u.id, today, n); if (!l.length) return;
+        zaloParts(dauTin(buoi) + u.name + '\n' + l.map(function (x) { return '• ' + dueLine(x); }).join('\n')).forEach(function (p) { out.push({ chat: u.zaloId, text: p }); });
+      });
+      return out;
     }
     function myDigest(u) {
       var l = openOf(store.all('Tasks'), u.id, env.today(), null);
@@ -382,10 +410,14 @@ var PDT = (function () {
       var raw = String(m.text || ''), low = ' ' + normTitle(raw) + ' ', today = env.today();
       var codes = raw.match(/(?:^|\D)(\d{6})(?!\d)/g) || [], c = codes.length ? codes[0].replace(/\D/g, '') : '';
       if (m.group) {
-        if (c && c === zaloCode('NHOM', today)) { env.zalo.setGroup(m.chat); return 'Đã ghép nhóm với app Công việc Phòng Đào tạo. Mỗi sáng bot nhắc việc của từng cán bộ tại đây.\nMuốn xem ngay: gọi tên bot và nhắn "việc".'; }
+        if (c && c === zaloCode('NHOM', today)) { env.zalo.setGroup(m.chat); return 'Đã ghép nhóm với app Công việc Phòng Đào tạo. Đầu giờ sáng và cuối giờ chiều bot nhắc việc của từng cán bộ tại đây.\nMuốn được nhắc riêng: mở app, vào Thêm › Nhắc việc qua Zalo lấy mã 6 số và nhắn riêng cho bot, không nhắn mã trong nhóm.'; }
         if (m.chat !== env.zalo.group()) return null;
-        if (/ (viec|nhac|han) /.test(low)) return groupDigest();
-        return 'Gọi tên bot và nhắn "việc" để xem việc quá hạn, sắp đến hạn của từng cán bộ.';
+        /* Trong nhóm không bao giờ trả danh sách của người khác theo lệnh. Tên bot có thể chứa chữ "nhắc việc" nên phải bỏ tên bot trước khi hiểu lệnh */
+        if (c) return 'Mã này để nhận nhắc riêng, không nhắn trong nhóm. Anh/chị bấm vào tên bot, chọn Nhắn tin, rồi gửi mã 6 số ở đó.';
+        var ten = normTitle(env.zalo.info().bot), lenh = ten ? low.split(' ' + ten + ' ').join(' ') : low;
+        var ai = m.from && users().filter(function (u) { return u.active && u.zaloId && u.zaloId === m.from; })[0];
+        if (ai && !isLead(ai) && / (viec|nhac|han) /.test(lenh)) return myDigest(ai);
+        return 'Để xem việc của mình, anh/chị nhắn riêng cho bot chữ "việc". Chưa ghép nối thì mở app, vào Thêm › Nhắc việc qua Zalo lấy mã 6 số và nhắn riêng cho bot.';
       }
       var mine = users().filter(function (u) { return u.zaloId === m.chat && u.active; })[0];
       if (c) {
@@ -993,8 +1025,15 @@ var PDT = (function () {
         if (lg.length > 45000) err('Ảnh logo quá lớn, hãy chọn ảnh khác.');
         setSetting('logo', lg);
       }
-      ['tenPhong', 'categories', 'truMoiNgayTre', 'truToiDa', 'truQuaHan', 'matKhauMacDinh', 'zaloSang', 'zaloGiao'].forEach(function (k) {
+      ['tenPhong', 'categories', 'truMoiNgayTre', 'truToiDa', 'truQuaHan', 'matKhauMacDinh', 'zaloSang', 'zaloChieu', 'zaloNghiCuoiTuan', 'zaloNhom', 'zaloGiao'].forEach(function (k) {
         if (s[k] != null) setSetting(k, s[k]);
+      });
+      ['zaloGioSang', 'zaloGioChieu'].forEach(function (k) {
+        if (s[k] == null) return;
+        var g = String(s[k]), sang = k === 'zaloGioSang';
+        if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(g)) err('Giờ nhắc không hợp lệ.');
+        if (sang ? (g < '05:00' || g > '11:59') : (g < '12:00' || g > '21:00')) err(sang ? 'Giờ nhắc buổi sáng: từ 05:00 đến 11:59.' : 'Giờ nhắc buổi chiều: từ 12:00 đến 21:00.');
+        setSetting(k, g);
       });
       return { settings: settings() };
     };
@@ -1140,7 +1179,7 @@ var PDT = (function () {
       return created;
     }
 
-    return { handle: handle, seed: seed, remind: remind, actions: A, deliver: deliver, dropDevices: dropDevices, groupDigest: groupDigest, zaloMessage: zaloMessage, settings: settings };
+    return { handle: handle, seed: seed, remind: remind, actions: A, deliver: deliver, dropDevices: dropDevices, groupDigest: groupDigest, zaloDenGio: zaloDenGio, zaloRieng: zaloRieng, zaloMessage: zaloMessage, settings: settings };
   }
 
   var KIND_TITLE = { giao_viec: 'Việc mới', theo_doi: 'Theo dõi công việc', de_xuat: 'Đề xuất việc', sap_han: 'Sắp đến hạn', qua_han: 'Cảnh báo quá hạn', cho_duyet: 'Chờ duyệt',
