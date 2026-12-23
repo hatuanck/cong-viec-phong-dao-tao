@@ -6,7 +6,7 @@
  */
 var PDT = (function () {
   'use strict';
-  var VERSION = '1.23.0';
+  var VERSION = '1.24.1';
 
   /* ---------- Cấu trúc dữ liệu (mỗi bảng = một trang tính) ---------- */
   var SCHEMA = {
@@ -57,7 +57,7 @@ var PDT = (function () {
     zaloGioChieu: '16:30',
     zaloNghiCuoiTuan: true, // không nhắc thứ Bảy, Chủ nhật
     zaloNhom: true,     // hai lượt nhắc có gửi danh sách cả Phòng vào nhóm
-    zaloGiao: true      // báo việc mới giao vào nhóm Zalo
+    zaloLink: ''        // đường dẫn mở chat riêng với bot (Zalo Bot Creator, thẻ Thông tin)
   };
   var DOMAIN = 'uneti.edu.vn';
   /* Chuẩn hóa email đăng nhập: chữ thường; gõ thiếu đuôi thì tự thêm @uneti.edu.vn */
@@ -300,24 +300,8 @@ var PDT = (function () {
         if (msgs.length) { try { out.bad = env.push(msgs) || []; out.fcm = msgs.length - out.bad.length; } catch (e) { out.loi = String(e && e.message || e); } }
       }
       if (env.zalo) {
-        /* Vào nhóm: chỉ việc mới giao, mỗi việc một tin; không đưa việc riêng của lãnh đạo Phòng */
-        var grp = env.zalo.group();
-        if (grp && settings().zaloGiao !== false) {
-          var by = {}, order = [], tasks = null;
-          items.forEach(function (q) {
-            if (q.kind !== 'giao_viec' || !q.taskId) return;
-            tasks = tasks || store.all('Tasks');
-            var t = tasks.filter(function (x) { return x.id === q.taskId; })[0];
-            if (!t || isLead(userById(t.assigneeId))) return;
-            var k = q.taskId + '|' + q.text; if (!by[k]) { by[k] = { text: q.text, code: t.code, who: [] }; order.push(k); }
-            var u = userById(q.userId); if (u) by[k].who.push(u.name);
-          });
-          if (order.length) {
-            var body = '📌 VIỆC MỚI\n' + order.map(function (k) { return '• ' + by[k].text + ' [' + by[k].code + ']\n   Người nhận: ' + by[k].who.join(', '); }).join('\n');
-            zaloParts(body).forEach(function (p) { if (env.zalo.send(grp, p)) out.zalo++; });
-          }
-        }
-        /* Riêng từng người: gộp mọi tin của một lượt thành một tin nhắn. Việc sắp hạn, quá hạn nhắc theo giờ ở zaloNhac */
+        /* Nhóm Zalo chỉ nhận hai lượt báo đầu ngày, cuối ngày; việc mới giao, duyệt, trả lại không đưa vào nhóm */
+        /* Nhắn riêng từng người đã ghép nối, chỉ việc của người đó: gộp mọi tin của một lượt thành một tin nhắn */
         var RIENG = { giao_viec: 1, de_xuat: 1, cho_duyet: 1, duyet: 1, tra_lai: 1, doi_han: 1, huy: 1 }, per = {};
         items.forEach(function (q) { if (RIENG[q.kind]) (per[q.userId] = per[q.userId] || []).push(q); });
         Object.keys(per).forEach(function (id) {
@@ -403,20 +387,15 @@ var PDT = (function () {
       return ('000000' + n).slice(-6);
     }
     var ZALO_HELP = 'Anh/chị nhắn cho bot:\n• việc: xem các việc đang mở của mình\n• ngắt: ngừng nhận nhắc việc qua Zalo';
-    /* Ghép một tài khoản với Zalo bằng mã 6 số. Nhắn trong nhóm: gửi thử tin riêng cho người nhắn, gửi được mới ghép.
-       Mã nhắn trong nhóm ai cũng thấy, nên tài khoản đã ghép thì mã không dùng lại được. */
-    function ghepRieng(c, id, nhom) {
-      if (!id) return 'Zalo chưa cho bot biết người nhắn là ai nên chưa kết nối được.';
+    /* Ghép tài khoản với Zalo bằng mã 6 số nhắn trong chat riêng với bot */
+    function ghepRieng(c, id) {
       var k = 'zl_' + sha256(id).slice(0, 16), tries = Number(env.cache && env.cache.get(k) || 0);
       if (tries >= 10) return 'Nhập sai quá nhiều lần. Thử lại sau 1 giờ.';
       var hit = users().filter(function (u) { return u.active && zaloCode(u.id, env.today()) === c; })[0];
       if (!hit) { if (env.cache) env.cache.put(k, String(tries + 1), 3600); return 'Mã không đúng hoặc đã hết hạn. Mở app, vào Thêm › Nhắc việc qua Zalo để lấy mã hôm nay.'; }
-      if (hit.zaloId && hit.zaloId !== id) return 'Tài khoản này đã kết nối với một Zalo khác. Muốn đổi, vào app bấm Ngừng nhận qua Zalo rồi nhắn lại mã.';
-      var loi = 'Đã ghép nối với tài khoản ' + hit.name + '. Từ giờ bot nhắc việc cho anh/chị qua Zalo.\n\n' + ZALO_HELP;
-      if (nhom && !env.zalo.send(id, loi)) return 'Đúng mã, nhưng Zalo chưa cho bot nhắn riêng cho ' + hit.name + ' nên chưa kết nối được.\nZalo báo: ' + (env.zalo.info().loi || 'không rõ lý do');
       users().slice().forEach(function (u) { if (u.zaloId === id && u.id !== hit.id) { u.zaloId = ''; store.put('Users', u); } });
       hit.zaloId = id; store.put('Users', hit); if (store.flush) store.flush();
-      return nhom ? 'Đã kết nối ' + hit.name + '. Bot vừa gửi tin riêng, anh/chị xem trong danh sách trò chuyện (có thể nằm ở mục tin nhắn từ người lạ).' : loi;
+      return 'Đã ghép nối với tài khoản ' + hit.name + '. Từ giờ bot nhắn riêng việc của anh/chị tại đây.\n\n' + ZALO_HELP;
     }
     /* Xử lý một tin nhắn gửi tới bot; trả về nội dung trả lời hoặc null */
     function zaloMessage(m) {
@@ -425,18 +404,13 @@ var PDT = (function () {
       var raw = String(m.text || ''), low = ' ' + normTitle(raw) + ' ', today = env.today();
       var codes = raw.match(/(?:^|\D)(\d{6})(?!\d)/g) || [], c = codes.length ? codes[0].replace(/\D/g, '') : '';
       if (m.group) {
-        if (c && c === zaloCode('NHOM', today)) { env.zalo.setGroup(m.chat); return 'Đã ghép nhóm với app Công việc Phòng Đào tạo. Đầu giờ sáng và cuối giờ chiều bot nhắc việc của từng cán bộ tại đây.\nMuốn được nhắc riêng: mở app, vào Thêm › Nhắc việc qua Zalo lấy mã 6 số rồi gọi tên bot và nhắn mã đó tại đây.'; }
-        if (m.chat !== env.zalo.group()) return null;
-        /* Trong nhóm không bao giờ trả danh sách của người khác theo lệnh. Tên bot có thể chứa chữ "nhắc việc" nên phải bỏ tên bot trước khi hiểu lệnh */
-        if (c) return ghepRieng(c, m.from, true);
-        var ten = normTitle(env.zalo.info().bot), lenh = ten ? low.split(' ' + ten + ' ').join(' ') : low;
-        var ai = m.from && users().filter(function (u) { return u.active && u.zaloId && u.zaloId === m.from; })[0];
-        if (ai && !isLead(ai) && / (viec|nhac|han) /.test(lenh)) return myDigest(ai);
-        return 'Để được nhắc riêng, anh/chị mở app, vào Thêm › Nhắc việc qua Zalo lấy mã 6 số của mình, rồi gọi tên bot và nhắn mã đó tại đây. Bot sẽ gửi tin riêng cho anh/chị.';
+        /* Trong nhóm bot chỉ nhận mã ghép nhóm, còn lại im lặng: nhóm chỉ có hai lượt báo đầu ngày và cuối ngày */
+        if (c && c === zaloCode('NHOM', today)) { env.zalo.setGroup(m.chat); return 'Đã ghép nhóm với app Công việc Phòng Đào tạo. Bot báo công việc của các thành viên vào đầu ngày và cuối ngày.'; }
+        return null;
       }
       var mine = users().filter(function (u) { return u.zaloId === m.chat && u.active; })[0];
-      if (c) return ghepRieng(c, m.chat, false);
-      if (!mine) return 'Bot nhắc việc Phòng Đào tạo. Để nhận nhắc việc, mở app Công việc, vào Thêm › Nhắc việc qua Zalo và nhắn mã 6 số ở đó cho bot.';
+      if (c) return ghepRieng(c, m.chat);
+      if (!mine) return 'Bot nhắc việc Phòng Đào tạo. Để nhận tin riêng, mở app Công việc, vào Thêm › Nhắc việc qua Zalo và nhắn mã 6 số ở đó cho bot.';
       if (/ (ngat|huy|dung) /.test(low)) { mine.zaloId = ''; store.put('Users', mine); if (store.flush) store.flush(); return 'Đã ngắt. Anh/chị không nhận nhắc việc qua Zalo nữa.'; }
       if (/ (viec|nhac|han) /.test(low)) return myDigest(mine);
       return ZALO_HELP;
@@ -1032,9 +1006,15 @@ var PDT = (function () {
         if (lg.length > 45000) err('Ảnh logo quá lớn, hãy chọn ảnh khác.');
         setSetting('logo', lg);
       }
-      ['tenPhong', 'categories', 'truMoiNgayTre', 'truToiDa', 'truQuaHan', 'matKhauMacDinh', 'zaloSang', 'zaloChieu', 'zaloNghiCuoiTuan', 'zaloNhom', 'zaloGiao'].forEach(function (k) {
+      ['tenPhong', 'categories', 'truMoiNgayTre', 'truToiDa', 'truQuaHan', 'matKhauMacDinh', 'zaloSang', 'zaloChieu', 'zaloNghiCuoiTuan', 'zaloNhom'].forEach(function (k) {
         if (s[k] != null) setSetting(k, s[k]);
       });
+      if (s.zaloLink != null) {
+        var zl = String(s.zaloLink).trim();
+        if (zl && !/^https:\/\/([a-z0-9-]+\.)*(zalo\.me|zalo\.vn|zaloapp\.com|zaloplatforms\.com)\/\S+$/i.test(zl)) err('Đường dẫn phải là đường dẫn của Zalo, bắt đầu bằng https://');
+        if (zl.length > 500) err('Đường dẫn quá dài.');
+        setSetting('zaloLink', zl);
+      }
       ['zaloGioSang', 'zaloGioChieu'].forEach(function (k) {
         if (s[k] == null) return;
         var g = String(s[k]), sang = k === 'zaloGioSang';
