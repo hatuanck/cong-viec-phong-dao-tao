@@ -1,10 +1,10 @@
 /* Bộ nhớ đệm để app mở nhanh và mở được khi mất mạng. Đổi số phiên bản khi cập nhật app. */
-var CACHE = 'pdt-v1.22.1';
+var CACHE = 'pdt-v1.23.0';
 var FILES = ['./', 'index.html', 'styles.css', 'app.js', 'core.js', 'lunar.js', 'config.js', 'manifest.webmanifest',
   'icons/logo-uneti.png', 'icons/favicon.png', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 
 self.addEventListener('install', function (e) {
-  e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(FILES); }).then(function () { return self.skipWaiting(); }));
+  e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(FILES.map(function (f) { return new Request(f, { cache: 'reload' }); })); }).then(function () { return self.skipWaiting(); }));
 });
 self.addEventListener('activate', function (e) {
   e.waitUntil(caches.keys().then(function (keys) {
@@ -15,6 +15,7 @@ self.addEventListener('activate', function (e) {
 self.addEventListener('fetch', function (e) {
   var url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== self.location.origin) return;
+  if (url.searchParams.has('kiemtra')) return;  /* app hỏi phiên bản mới: đi thẳng ra mạng */
   e.respondWith(fetch(e.request.url, { cache: 'no-cache' }).then(function (r) {
     if (!r.ok) throw new Error('HTTP ' + r.status);
     var copy = r.clone();

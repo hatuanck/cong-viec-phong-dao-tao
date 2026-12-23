@@ -1,6 +1,7 @@
 /* App Quản lý công việc Phòng Đào tạo - giao diện */
 (function () {
   'use strict';
+  var APP_VERSION = '1.23.0';  /* phải trùng VERSION trong core.js và CACHE trong sw.js */
   var CFG = window.PDT_CONFIG || {};
   var DEMO = !CFG.API_URL;
   var app = document.getElementById('app');
@@ -1487,7 +1488,8 @@
       (lead ? row('staff', 'users', 'Nhân sự', users().filter(function (u) { return u.pending; }).length ? '<span class="bluepill">' + users().filter(function (u) { return u.pending; }).length + ' chờ duyệt</span>' : '') + row('settings', 'gear', 'Cài đặt danh mục &amp; đánh giá') : row('staff', 'users', 'Nhân sự của Phòng')) +
       row('zalo', 'bell', 'Nhắc việc qua Zalo') +
       row('install', 'download', 'Cài đặt ứng dụng lên thiết bị') +
-      '<div class="row" data-k="reload">' + ic('refresh', 'ic') + '<div class="body">Làm mới dữ liệu</div></div></div>' +
+      '<div class="row" data-k="reload">' + ic('refresh', 'ic') + '<div class="body">Làm mới dữ liệu</div></div>' +
+      '<div class="row" data-k="upd">' + ic('download', 'ic') + '<div class="body">Kiểm tra bản cập nhật</div><span class="val">' + PDT.VERSION + '</span></div></div>' +
       '<div class="card list menu mt">' +
       '<div class="row" data-k="push">' + ic('bell', 'ic') + '<div class="body">Thông báo trên thiết bị' + (notifOn ? '<div class="small muted">' + (LS.get('pdt_fcm', null) ? 'Nhận cả khi đóng app' : 'Chỉ nhận khi app đang mở') + '</div>' : '') + '</div><span class="okpill' + (notifOn ? '' : ' off') + '">' + (notifOn ? 'Đã bật' : 'Chưa bật') + '</span></div>' +
       '<div class="row" data-k="testpush">' + ic('send', 'ic') + '<div class="body">Gửi thử thông báo</div></div>' +
@@ -1504,6 +1506,13 @@
         var k = el.getAttribute('data-k');
         if (['notifs', 'eval', 'staff', 'settings', 'install', 'review', 'zalo'].indexOf(k) >= 0) return go('more', k);
         if (k === 'reload') return load(false);
+        if (k === 'upd') {
+          toast('Đang kiểm tra…');
+          return checkVersion(true).then(function (r) {
+            if (r === 'moi') { toast('Đang cập nhật phiên bản ' + UPD.ver + '…'); if (!busyNow()) applyUpdate(); }
+            else toast(r === 'cho' ? 'Bản mới đang được đưa lên, thử lại sau ít phút.' : 'Đang dùng phiên bản mới nhất (' + PDT.VERSION + ')');
+          }).catch(function () { toast('Chưa kiểm tra được. Kiểm tra mạng rồi thử lại.'); });
+        }
         if (k === 'push') {
           if (notifOn && (LS.get('pdt_fcm', null) || !FCM_ON)) return toast('Thông báo đang bật trên thiết bị này');
           return togglePush();
@@ -1745,7 +1754,7 @@
       var code = function (c) { return '<div style="font-size:30px;font-weight:800;letter-spacing:6px;color:var(--primary);margin:8px 0">' + esc(c) + '</div>'; };
       var h = '<div class="card pad"><b>Nhắc riêng cho tôi</b>' + (z.linked
         ? '<p class="muted">Đã ghép nối. Bot nhắn khi anh/chị có việc mới, chờ duyệt, bị trả lại' + (isLead() ? '. Bot không nhắc hạn việc của lãnh đạo Phòng.' : '; nhắc việc quá hạn, sắp đến hạn vào đầu giờ sáng và cuối giờ chiều.') + ' Nhắn <b>việc</b> cho bot để xem các việc đang mở.</p><button class="btn" id="zoff">Ngừng nhận qua Zalo</button>'
-        : '<p class="muted">Bot chỉ nhắn việc của riêng anh/chị. Làm một lần:</p><p class="muted">1. Mở Zalo, tìm <b>' + bot + '</b> (hoặc bấm vào tên bot trong nhóm, chọn Nhắn tin).<br>2. <b>Nhắn riêng</b> cho bot mã dưới đây. Không nhắn mã này trong nhóm.</p>' + code(z.code) + '<p class="small muted">Mã dùng trong hôm nay, chỉ dành cho tài khoản của anh/chị.</p>' + '<button class="btn" id="zre">Tôi đã nhắn, kiểm tra lại</button>') + '</div>';
+        : '<p class="muted">Bot nhắn riêng, chỉ có việc của anh/chị. Làm một lần:</p><p class="muted">1. Mở nhóm Zalo của Phòng có <b>' + bot + '</b>.<br>2. Gõ <b>@</b>, chọn tên bot, nhắn mã dưới đây rồi gửi.<br>3. Bot tự gửi tin riêng cho anh/chị là xong.</p>' + code(z.code) + '<p class="small muted">Mã chỉ dành cho tài khoản của anh/chị, dùng trong hôm nay và chỉ ghép được một lần.</p>' + '<button class="btn" id="zre">Tôi đã nhắn, kiểm tra lại</button>') + '</div>';
       if (isLead()) {
         h += '<div class="card pad mt"><b>Nhóm Zalo của Phòng</b>' + (z.group ? '<p class="muted">Đã ghép nhóm.</p>' : '') +
           '<p class="muted">' + (z.group ? 'Muốn chuyển sang nhóm khác: thêm bot vào nhóm đó' : 'Thêm <b>' + bot + '</b> vào nhóm Zalo của Phòng') + ', rồi trong nhóm gọi tên bot (gõ @) và nhắn mã:</p>' + code(z.groupCode) +
@@ -2115,12 +2124,104 @@
     if (t) document.documentElement.setAttribute('data-theme', t); else document.documentElement.removeAttribute('data-theme');
   }
 
+  /* ================= Tự cập nhật phiên bản ================= */
+  /* Hỏi sw.js trên mạng (tệp nhỏ, có số phiên bản). Có bản mới thì đợi đủ app.js, core.js cùng số rồi mới nạp lại app.
+     Không bao giờ nạp lại khi đang mở cửa sổ, đang nhập dở, đang lưu hoặc đang tải tệp. */
+  var UPD = { ver: '', at: 0, busy: null, bar: null, act: Date.now(), dirty: null };
+  var UPD_ON = 'serviceWorker' in navigator && location.protocol !== 'file:';
+  function newer(a, b) {
+    var x = String(a).split('.'), y = String(b).split('.');
+    for (var i = 0; i < 3; i++) { var d = (+x[i] || 0) - (+y[i] || 0); if (d) return d > 0; }
+    return false;
+  }
+  function netText(f) {
+    return fetch(f + '?kiemtra=1', { cache: 'no-store' }).then(function (r) { if (!r.ok) throw new Error('Không tải được ' + f); return r.text(); });
+  }
+  function verIn(text, re) { var m = re.exec(text); return m ? m[1] : ''; }
+  /* Trả về: 'moi' có bản mới dùng được; 'cho' bản mới chưa đủ tệp trên GitHub; 'nhat' đang là bản mới nhất */
+  function checkVersion(force) {
+    if (!UPD_ON) return Promise.resolve('nhat');
+    if (UPD.busy) return UPD.busy;
+    if (UPD.ver) { tryUpdate(); return Promise.resolve('moi'); }
+    if (!force && Date.now() - UPD.at < 60000) return Promise.resolve('nhat');
+    UPD.at = Date.now();
+    var done = function () { UPD.busy = null; };
+    UPD.busy = netText('sw.js').then(function (t) {
+      var v = verIn(t, /pdt-v([\d.]+)/);
+      if (!v || !(newer(v, PDT.VERSION) || newer(v, APP_VERSION))) return 'nhat';
+      return Promise.all([netText('core.js'), netText('app.js')]).then(function (a) {
+        if (verIn(a[0], /var VERSION = '([\d.]+)'/) !== v || verIn(a[1], /var APP_VERSION = '([\d.]+)'/) !== v) return 'cho';
+        /* Đã nạp lại vì bản này mà vẫn chưa lên: chờ 10 phút mới thử tiếp, tránh nạp lại liên tục */
+        var last = LS.get('pdt_upd', null);
+        if (!force && last && last.v === v && Date.now() - last.at < 600000) return 'cho';
+        UPD.ver = v; tryUpdate(); return 'moi';
+      });
+    });
+    UPD.busy.then(done, done);
+    return UPD.busy;
+  }
+  function typing() {
+    var el = UPD.dirty;
+    if (!el || !el.isConnected) return false;
+    if (el.tagName === 'SELECT' || el.type === 'checkbox' || el.type === 'radio' || el.type === 'file') return true;
+    return el.value !== el.defaultValue && !!el.value;
+  }
+  function busyNow() { return inflight > 0 || modalStack.length > 0 || typing(); }
+  function tryUpdate() {
+    if (!UPD.ver) return;
+    if (!busyNow() && (document.hidden || Date.now() - UPD.act > 20000)) return applyUpdate();
+    showUpdBar();
+  }
+  function showUpdBar() {
+    if (UPD.bar) return;
+    var b = document.createElement('div'); b.id = 'updbar'; b.setAttribute('role', 'status');
+    b.style.cssText = 'position:fixed;left:50%;top:calc(var(--safe-t) + 10px);transform:translateX(-50%);z-index:45;display:flex;align-items:center;gap:12px;background:#003a52;color:#fff;padding:8px 8px 8px 16px;border-radius:14px;box-shadow:0 8px 24px rgba(0,0,0,.25);font-size:14px;width:max-content;max-width:calc(100% - 24px);box-sizing:border-box';
+    b.innerHTML = '<span>Có phiên bản mới ' + esc(UPD.ver) + '</span>' +
+      '<button type="button" style="flex:none;border:0;border-radius:10px;padding:10px 14px;font:inherit;font-weight:600;background:#fff;color:#003a52;cursor:pointer">Cập nhật ngay</button>';
+    b.querySelector('button').onclick = function () {
+      if (inflight > 0) return toast('Đang lưu dữ liệu, xong sẽ tự cập nhật.');
+      if (busyNow()) return toast('Hãy lưu hoặc xóa phần đang nhập rồi bấm lại.');
+      applyUpdate();
+    };
+    document.body.appendChild(b); UPD.bar = b;
+  }
+  function applyUpdate() {
+    if (UPD.going) return; UPD.going = true;
+    LS.set('pdt_upd', { v: UPD.ver, at: Date.now(), from: PDT.VERSION, tab: S.tab, sub: S.sub, param: S.param });
+    var go1 = function () { if (go1.x) return; go1.x = true; location.reload(); };
+    setTimeout(go1, 4000);
+    navigator.serviceWorker.getRegistration().then(function (r) { return r && r.update(); }).then(go1, go1);
+  }
+  /* Vừa nạp lại do cập nhật: trở về đúng màn hình đang xem và báo một dòng */
+  function afterUpdate() {
+    var u = LS.get('pdt_upd', null);
+    if (!u || u.done) return;
+    if (newer(u.v, PDT.VERSION)) return;
+    if (Date.now() - u.at < 60000) {
+      if (u.tab && S.token) { S.tab = u.tab; S.sub = u.sub || null; S.param = u.param || null; }
+      setTimeout(function () { toast('Đã cập nhật phiên bản ' + PDT.VERSION); }, 800);
+    }
+    LS.set('pdt_upd', { v: u.v, at: u.at, done: 1 });
+  }
+  function startAutoUpdate() {
+    if (!UPD_ON) return;
+    ['pointerdown', 'keydown', 'wheel', 'touchmove'].forEach(function (n) { window.addEventListener(n, function () { UPD.act = Date.now(); }, { passive: true, capture: true }); });
+    ['input', 'change'].forEach(function (n) { app.addEventListener(n, function (e) { UPD.dirty = e.target; }); });
+    var ask1 = function () { checkVersion().catch(function () { }); };
+    setTimeout(ask1, 3000);
+    setInterval(ask1, 5 * 60000);
+    setInterval(tryUpdate, 5000);
+    document.addEventListener('visibilitychange', function () { if (UPD.ver) tryUpdate(); else if (!document.hidden) { UPD.act = 0; ask1(); } });
+    window.addEventListener('focus', ask1); window.addEventListener('online', ask1);
+  }
+
   /* ================= Khởi động ================= */
   applyTheme();
   if (LS.get('pdt_logo', '')) setTimeout(applyLogo, 0);
   var h = (location.hash || '').replace('#', '').split('/');
   if (['home', 'tasks', 'plan', 'me', 'more'].indexOf(h[0]) >= 0 && !h[1]) S.tab = h[0];
-  history.replaceState({ tab: S.tab }, '', '#' + S.tab);
+  afterUpdate();
+  history.replaceState({ tab: S.tab, sub: S.sub, param: S.param }, '', '#' + S.tab + (S.sub ? '/' + S.sub : ''));
   var openTaskId = new URLSearchParams(location.search).get('task');
   if (openTaskId) history.replaceState({ tab: S.tab }, '', location.pathname + '#' + S.tab);
   function openPendingTask() { if (openTaskId && task(openTaskId)) { var id = openTaskId; openTaskId = null; openTask(id); } }
@@ -2141,5 +2242,6 @@
   document.addEventListener('visibilitychange', function () { if (!document.hidden) checkNew(); });
   window.addEventListener('focus', checkNew);
   window.addEventListener('online', checkNew);
-  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(function () { });
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(function () { });
+  startAutoUpdate();
 })();

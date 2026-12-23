@@ -6,7 +6,7 @@
  */
 var PDT = (function () {
   'use strict';
-  var VERSION = '1.22.1';
+  var VERSION = '1.23.0';
 
   /* ---------- Cấu trúc dữ liệu (mỗi bảng = một trang tính) ---------- */
   var SCHEMA = {
@@ -403,6 +403,21 @@ var PDT = (function () {
       return ('000000' + n).slice(-6);
     }
     var ZALO_HELP = 'Anh/chị nhắn cho bot:\n• việc: xem các việc đang mở của mình\n• ngắt: ngừng nhận nhắc việc qua Zalo';
+    /* Ghép một tài khoản với Zalo bằng mã 6 số. Nhắn trong nhóm: gửi thử tin riêng cho người nhắn, gửi được mới ghép.
+       Mã nhắn trong nhóm ai cũng thấy, nên tài khoản đã ghép thì mã không dùng lại được. */
+    function ghepRieng(c, id, nhom) {
+      if (!id) return 'Zalo chưa cho bot biết người nhắn là ai nên chưa kết nối được.';
+      var k = 'zl_' + sha256(id).slice(0, 16), tries = Number(env.cache && env.cache.get(k) || 0);
+      if (tries >= 10) return 'Nhập sai quá nhiều lần. Thử lại sau 1 giờ.';
+      var hit = users().filter(function (u) { return u.active && zaloCode(u.id, env.today()) === c; })[0];
+      if (!hit) { if (env.cache) env.cache.put(k, String(tries + 1), 3600); return 'Mã không đúng hoặc đã hết hạn. Mở app, vào Thêm › Nhắc việc qua Zalo để lấy mã hôm nay.'; }
+      if (hit.zaloId && hit.zaloId !== id) return 'Tài khoản này đã kết nối với một Zalo khác. Muốn đổi, vào app bấm Ngừng nhận qua Zalo rồi nhắn lại mã.';
+      var loi = 'Đã ghép nối với tài khoản ' + hit.name + '. Từ giờ bot nhắc việc cho anh/chị qua Zalo.\n\n' + ZALO_HELP;
+      if (nhom && !env.zalo.send(id, loi)) return 'Đúng mã, nhưng Zalo chưa cho bot nhắn riêng cho ' + hit.name + ' nên chưa kết nối được.\nZalo báo: ' + (env.zalo.info().loi || 'không rõ lý do');
+      users().slice().forEach(function (u) { if (u.zaloId === id && u.id !== hit.id) { u.zaloId = ''; store.put('Users', u); } });
+      hit.zaloId = id; store.put('Users', hit); if (store.flush) store.flush();
+      return nhom ? 'Đã kết nối ' + hit.name + '. Bot vừa gửi tin riêng, anh/chị xem trong danh sách trò chuyện (có thể nằm ở mục tin nhắn từ người lạ).' : loi;
+    }
     /* Xử lý một tin nhắn gửi tới bot; trả về nội dung trả lời hoặc null */
     function zaloMessage(m) {
       uMemo = null;
@@ -410,25 +425,17 @@ var PDT = (function () {
       var raw = String(m.text || ''), low = ' ' + normTitle(raw) + ' ', today = env.today();
       var codes = raw.match(/(?:^|\D)(\d{6})(?!\d)/g) || [], c = codes.length ? codes[0].replace(/\D/g, '') : '';
       if (m.group) {
-        if (c && c === zaloCode('NHOM', today)) { env.zalo.setGroup(m.chat); return 'Đã ghép nhóm với app Công việc Phòng Đào tạo. Đầu giờ sáng và cuối giờ chiều bot nhắc việc của từng cán bộ tại đây.\nMuốn được nhắc riêng: mở app, vào Thêm › Nhắc việc qua Zalo lấy mã 6 số và nhắn riêng cho bot, không nhắn mã trong nhóm.'; }
+        if (c && c === zaloCode('NHOM', today)) { env.zalo.setGroup(m.chat); return 'Đã ghép nhóm với app Công việc Phòng Đào tạo. Đầu giờ sáng và cuối giờ chiều bot nhắc việc của từng cán bộ tại đây.\nMuốn được nhắc riêng: mở app, vào Thêm › Nhắc việc qua Zalo lấy mã 6 số rồi gọi tên bot và nhắn mã đó tại đây.'; }
         if (m.chat !== env.zalo.group()) return null;
         /* Trong nhóm không bao giờ trả danh sách của người khác theo lệnh. Tên bot có thể chứa chữ "nhắc việc" nên phải bỏ tên bot trước khi hiểu lệnh */
-        if (c) return 'Mã này để nhận nhắc riêng, không nhắn trong nhóm. Anh/chị bấm vào tên bot, chọn Nhắn tin, rồi gửi mã 6 số ở đó.';
+        if (c) return ghepRieng(c, m.from, true);
         var ten = normTitle(env.zalo.info().bot), lenh = ten ? low.split(' ' + ten + ' ').join(' ') : low;
         var ai = m.from && users().filter(function (u) { return u.active && u.zaloId && u.zaloId === m.from; })[0];
         if (ai && !isLead(ai) && / (viec|nhac|han) /.test(lenh)) return myDigest(ai);
-        return 'Để xem việc của mình, anh/chị nhắn riêng cho bot chữ "việc". Chưa ghép nối thì mở app, vào Thêm › Nhắc việc qua Zalo lấy mã 6 số và nhắn riêng cho bot.';
+        return 'Để được nhắc riêng, anh/chị mở app, vào Thêm › Nhắc việc qua Zalo lấy mã 6 số của mình, rồi gọi tên bot và nhắn mã đó tại đây. Bot sẽ gửi tin riêng cho anh/chị.';
       }
       var mine = users().filter(function (u) { return u.zaloId === m.chat && u.active; })[0];
-      if (c) {
-        var k = 'zl_' + sha256(m.chat).slice(0, 16), tries = Number(env.cache && env.cache.get(k) || 0);
-        if (tries >= 10) return 'Nhập sai quá nhiều lần. Thử lại sau 1 giờ.';
-        var hit = users().filter(function (u) { return u.active && zaloCode(u.id, today) === c; })[0];
-        if (!hit) { if (env.cache) env.cache.put(k, String(tries + 1), 3600); return 'Mã không đúng hoặc đã hết hạn. Mở app, vào Thêm › Nhắc việc qua Zalo để lấy mã hôm nay.'; }
-        users().slice().forEach(function (u) { if (u.zaloId === m.chat && u.id !== hit.id) { u.zaloId = ''; store.put('Users', u); } });
-        hit.zaloId = m.chat; store.put('Users', hit); if (store.flush) store.flush();
-        return 'Đã ghép nối với tài khoản ' + hit.name + '. Từ giờ bot nhắc việc cho anh/chị qua Zalo.\n\n' + ZALO_HELP;
-      }
+      if (c) return ghepRieng(c, m.chat, false);
       if (!mine) return 'Bot nhắc việc Phòng Đào tạo. Để nhận nhắc việc, mở app Công việc, vào Thêm › Nhắc việc qua Zalo và nhắn mã 6 số ở đó cho bot.';
       if (/ (ngat|huy|dung) /.test(low)) { mine.zaloId = ''; store.put('Users', mine); if (store.flush) store.flush(); return 'Đã ngắt. Anh/chị không nhận nhắc việc qua Zalo nữa.'; }
       if (/ (viec|nhac|han) /.test(low)) return myDigest(mine);
